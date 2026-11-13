@@ -1,0 +1,117 @@
+# Audio Book Combiner and Metadata Fixer on macOS and Linux
+
+**Compatibility is untested on macOS and Linux.** The two `.bat` launchers depend on Windows Command Prompt and embedded PowerShell. The repository has no Python entry point, so Python and a virtual environment are unnecessary. FFmpeg and FFprobe can perform the underlying media operations directly.
+
+## macOS · Terminal
+
+With Homebrew installed:
+
+```bash
+brew install ffmpeg
+```
+
+Check both tools with `ffmpeg -version` and `ffprobe -version`. Work in a folder containing copies of your audio files.
+
+To correct tags in an existing M4B, use a new output filename. This copies the first audio stream and any cover stream, carries over chapters, and sets the audiobook tags. Replace the example title and author.
+
+```bash
+ffmpeg -n -i "Original.m4b" -map 0:a:0 -map '0:v?' \\
+  -map_metadata 0 -map_chapters 0 -c copy \\
+  -metadata 'title=Book Title' -metadata 'album=Book Title' \\
+  -metadata 'artist=Author Name' -metadata 'album_artist=Author Name' \\
+  -metadata 'genre=Audiobook' -metadata media_type=2 "Corrected.m4b"
+ffprobe -v error -show_format -show_chapters "Corrected.m4b"
+```
+
+For a manual combine, create `tracks.ffconcat` in the audio folder, with one entry per file in playback order. This example assumes the inputs have matching audio stream parameters.
+
+```text
+ffconcat version 1.0
+file 'Chapter 01.mp3'
+file 'Chapter 02.mp3'
+```
+
+To add chapters, create `chapters.ffmeta` with the following structure. Use `ffprobe -v error -show_entries format=duration -of csv=p=0 "Chapter 01.mp3"` for each track and replace the example boundaries with cumulative durations in milliseconds.
+
+```text
+;FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=60000
+title=Chapter 01
+[CHAPTER]
+TIMEBASE=1/1000
+START=60000
+END=125000
+title=Chapter 02
+```
+
+```bash
+ffmpeg -n -f concat -i tracks.ffconcat -f ffmetadata -i chapters.ffmeta \\
+  -map 0:a:0 -map_chapters 1 -c:a aac -b:a 128k "Combined.m4b"
+ffprobe -v error -show_chapters "Combined.m4b"
+```
+
+Check playback and chapter boundaries. These commands require manual file ordering, chapter timings, and tag entry.
+
+## Linux · Bash
+
+Install FFmpeg for your distribution. On Fedora, Fedora’s `ffmpeg-free` build may have codec restrictions. Check `ffmpeg -encoders` for AAC support before combining.
+
+```bash
+# Ubuntu or Debian
+sudo apt update
+sudo apt install ffmpeg
+
+# Fedora
+sudo dnf install ffmpeg-free
+
+# Arch Linux
+sudo pacman -Syu ffmpeg
+```
+
+Check both tools with `ffmpeg -version` and `ffprobe -version`. Work in a folder containing copies of your audio files.
+
+To correct tags in an existing M4B, use a new output filename. This copies the first audio stream and any cover stream, carries over chapters, and sets the audiobook tags. Replace the example title and author.
+
+```bash
+ffmpeg -n -i "Original.m4b" -map 0:a:0 -map '0:v?' \\
+  -map_metadata 0 -map_chapters 0 -c copy \\
+  -metadata 'title=Book Title' -metadata 'album=Book Title' \\
+  -metadata 'artist=Author Name' -metadata 'album_artist=Author Name' \\
+  -metadata 'genre=Audiobook' -metadata media_type=2 "Corrected.m4b"
+ffprobe -v error -show_format -show_chapters "Corrected.m4b"
+```
+
+For a manual combine, create `tracks.ffconcat` in the audio folder, with one entry per file in playback order. This example assumes the inputs have matching audio stream parameters.
+
+```text
+ffconcat version 1.0
+file 'Chapter 01.mp3'
+file 'Chapter 02.mp3'
+```
+
+To add chapters, create `chapters.ffmeta` with the following structure. Use `ffprobe -v error -show_entries format=duration -of csv=p=0 "Chapter 01.mp3"` for each track and replace the example boundaries with cumulative durations in milliseconds.
+
+```text
+;FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=60000
+title=Chapter 01
+[CHAPTER]
+TIMEBASE=1/1000
+START=60000
+END=125000
+title=Chapter 02
+```
+
+```bash
+ffmpeg -n -f concat -i tracks.ffconcat -f ffmetadata -i chapters.ffmeta \\
+  -map 0:a:0 -map_chapters 1 -c:a aac -b:a 128k "Combined.m4b"
+ffprobe -v error -show_chapters "Combined.m4b"
+```
+
+Check playback and chapter boundaries. These commands require manual file ordering, chapter timings, and tag entry.
