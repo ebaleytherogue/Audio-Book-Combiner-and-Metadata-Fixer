@@ -1,142 +1,102 @@
 # Audio Book Combiner and Metadata Fixer
 
-> **Windows desktop app available:** This project includes a portable Windows app. For instructions on using it, read [README-Windows.md](README-Windows.md). To build the app from source, see [BUILD-WINDOWS.md](BUILD-WINDOWS.md). Most users will want to simply download the built application from the Releases are on GitHub.
->
-> ![Audio Book Combiner and Metadata Fixer](Audio-Book-Combiner-and-Metadata-Fixer.png)
+![Audio Book Combiner and Metadata Fixer](Audio-Book-Combiner-and-Metadata-Fixer.png)
 
-This repository contains Windows batch tools for combining audiobook tracks
-and fixing M4B metadata, a cross-platform Python command-line tool for adding
-embedded chapter markers, and a Windows desktop app. See
-[README-Windows.md](README-Windows.md) for the portable app and
-[BUILD-WINDOWS.md](BUILD-WINDOWS.md) for build instructions.
+This project provides tools for combining audiobook tracks, correcting M4B metadata, and adding chapter markers. It includes a portable Windows desktop app, a cross-platform Python command-line tool, and two Windows batch tools.
 
-## Add chapters to an audio file
+## Choose a tool
 
-The chapter tool creates a new M4B and leaves the source audio untouched. It
-uses embedded M4B chapters in the same FFmpeg metadata format as the existing
-combiner.
+| What you want to do | Tool |
+|---|---|
+| Combine multiple audio files into one chaptered M4B | Windows app, Python command-line tool, or Windows batch combiner |
+| Correct tags on an existing M4B | Windows app, Python command-line tool, or Windows batch metadata fixer |
+| Add researched, periodic, or manually mapped chapters to an audio file | Windows app or Python command-line tool |
+| Process a folder of audiobooks for chapter markers | Windows app or Python command-line tool |
+
+## Windows desktop app
+
+The portable Windows app provides three guided workflows:
+
+- **Combine audio files** — Choose an audiobook folder, review the audio file order and proposed tags, and create a chaptered M4B.
+- **Fix M4B metadata** — Review and correct the tags on an existing M4B. The app creates a backup before replacing the original.
+- **Add chapter markers** — Create a chaptered M4B from one audio file or process a folder of books using online chapter lookup, periodic markers, or manual CSV maps.
+
+The app includes preferences for incoming and output folders, FFmpeg and FFprobe locations, and processing display options. The combine and chapter workflows leave their source audio unchanged. Existing output files are not overwritten.
+
+Download the portable app from [GitHub Releases](https://github.com/ebaleytherogue/Audio-Book-Combiner-and-Metadata-Fixer/releases). For installation and workflow instructions, see [README-Windows.md](README-Windows.md). To build the app from source, see [BUILD-WINDOWS.md](BUILD-WINDOWS.md).
+
+## Python command-line tool
+
+The Python command-line tool works on Windows, macOS, and Linux. It supports:
+
+- **Combining audio** — Recursively find supported audio files in a book folder, sort them in natural order, and combine them into a chaptered M4B.
+- **Fixing metadata** — Correct the tags on an M4B while preserving its audio and existing chapters. The original is kept as a backup.
+- **Adding chapters to one file** — Use a CSV chapter map or generate periodic navigation markers.
+- **Batch chapter processing** — Process a folder and its subfolders using online chapter research, periodic markers, or per-book CSV maps.
+
+The chapter workflow can also create edition research notes to help identify the exact recording. For online matching, it sends detected title, author, narrator, runtime, language, and any ISBN or ASIN supplied in the notes to the AudioSilo Meta service. Chapter timings are retrieved only after you select and confirm a matching recording.
 
 ### Requirements
 
 - Python 3.10 or later
-- FFmpeg and FFprobe installed and available on `PATH`
+- FFmpeg and FFprobe available on your `PATH`
 
-The command-line tool uses only Python's standard library. Its `combine`,
-`fix-metadata`, and chapter commands work from Windows PowerShell or Command
-Prompt, macOS Terminal, and a Linux shell. On macOS or Linux, use `python3` if
-the `python` command does not point to Python 3.
+The command-line tool uses Python’s standard library; no third-party Python packages are required. On macOS and Linux, use `python3` if `python` does not run Python 3.
 
-### 1. Create edition research notes
+### Example commands
 
-Copy the project's Markdown template and fill in whatever details are known:
+Combine a folder of audio files:
 
 ```text
-python audiobook_chapters.py init-notes "Book Research.md" --incoming-dir "D:\Audiobooks\Incoming"
+python audiobook_chapters.py combine "D:\Audiobooks\Incoming\Book Audio" --title "Book Title" --author "Author Name" --output "D:\Audiobooks\Output\Book Title.m4b"
 ```
 
-The notes help identify the exact audiobook edition when researching chapter
-titles and timing online. They are optional for processing. When supplied to
-`add-chapters`, a copy is saved beside the output for reference.
-
-### 2. Create a chapter map
-
-For verified story chapters, make a UTF-8 CSV with `start,title` columns. The
-first chapter must start at zero; each later row is the start of the next
-chapter. The tool uses the next start time as the previous chapter's end, and
-the audio duration as the final chapter's end.
-
-```csv
-start,title
-00:00:00.000,Opening
-00:12:37.500,Chapter 1
-00:29:11.000,Chapter 2
-```
-
-Times may be `HH:MM:SS.mmm`, `MM:SS.mmm`, or seconds. To make a starter map
-with evenly spaced navigation points instead, choose an interval in minutes:
+Correct the metadata on an existing M4B:
 
 ```text
-python audiobook_chapters.py make-map "Long Book.mp3" --interval-minutes 15
+python audiobook_chapters.py fix-metadata "D:\Audiobooks\Incoming\Book.m4b" --title "Book Title" --author "Author Name" --year 2024
 ```
 
-If the audio is in a separate Incoming books folder, pass that folder and just
-the file name. The generated map is saved beside the audio:
+Add chapters to one audio file using a CSV map:
 
 ```text
-python audiobook_chapters.py make-map "Long Book.mp3" --incoming-dir "D:\Audiobooks\Incoming" --interval-minutes 15
+python audiobook_chapters.py add-chapters "Book.mp3" --incoming-dir "D:\Audiobooks\Incoming" --output-dir "D:\Audiobooks\Output" --chapter-map "Book.chapters.csv"
 ```
 
-Review or edit the generated CSV before creating the M4B.
-
-### 3. Create the chaptered M4B
-
-```text
-python audiobook_chapters.py add-chapters "Long Book.mp3" --incoming-dir "D:\Audiobooks\Incoming" --output-dir "D:\Audiobooks\Output" --chapter-map "Long Book.chapters.csv" --notes "Book Research.md"
-```
-
-Relative audio, chapter-map, and notes paths are looked up in Incoming first
-when that option is supplied. Absolute paths remain valid. Without
-`--output-dir`, output is placed beside the input; an explicit `--output`
-filename takes precedence over `--output-dir`. The tool refuses to overwrite
-existing files and asks for `CREATE` before processing. If the input already
-has embedded chapters, it first asks you to review the source and type
-`REVIEWED`. Use `--yes` to skip these prompts in a scripted workflow. An M4B input is
-stream-copied without audio re-encoding. Other supported audio inputs are
-encoded to AAC at 96 kbps by default; change this with `--bitrate` (for example,
-`--bitrate 128k`). The source file is never modified.
-
-The command verifies that the output contains audio and the expected chapter
-titles and boundaries. Test the resulting file in the players you use before
-replacing an audiobook in your library.
-
-### Process a folder of audiobooks
-
-`batch-add-chapters` recursively finds supported audio files and mirrors their
-relative folder paths under the output directory. For periodic markers, one
-interval is used for every book:
+Batch-create periodic chapter markers:
 
 ```text
 python audiobook_chapters.py batch-add-chapters "D:\Audiobooks\Incoming" --mode interval --interval-minutes 15 --output-dir "D:\Audiobooks\Output"
 ```
 
-Choose `--mode internet` to search and confirm an exact recording for each
-book. If a per-book `<name>.research-notes.md` exists beside the audio, its
-edition details are included in that lookup. Choose `--mode manual` to use
-each book's `<name>.chapters.csv`; the app's folder workflow can create those
-maps and open each one for editing. Outputs already present are skipped.
+For full setup instructions, options, and examples, see:
 
-Before method preparation, the command lists each file's embedded chapter
-count. Files that already have chapters or could not be inspected are excluded
-by default. Enter file numbers to choose a different set, or `ALL` to include
-every file. Review any selected incoming book that already has chapters before
-creating a new chaptered copy.
+- [macOS command-line guide](README-Mac.md)
+- [Linux command-line guide](README-Linux.md)
 
-After the main Internet batch finishes, the CLI offers periodic-marker
-fallback for books whose online search or chapter retrieval failed. You can
-choose a subset and one interval. Books you intentionally skipped and books
-with successful online maps are left out.
+Run `python audiobook_chapters.py --help` for the available commands. For help on a specific command, add `--help` after its name, such as `python audiobook_chapters.py batch-add-chapters --help`.
 
-The online lookup uses the public AudioSilo Meta API over HTTPS. The CLI sends
-detected title, author, narrator, runtime, language, and optional ISBN/ASIN
-identifiers for matching; chapter timings are retrieved only after the user
-selects and confirms a recording.
+## Windows batch tools
 
-### Commands
+The repository also includes two Windows batch tools:
 
-```text
-python audiobook_chapters.py --help
-python audiobook_chapters.py init-notes --help
-python audiobook_chapters.py make-map --help
-python audiobook_chapters.py add-chapters --help
-python audiobook_chapters.py batch-add-chapters --help
-```
+- `Audiobook_Combiner_FIXED_v3.bat` combines multiple audio files into one M4B, creating a chapter from each source file.
+- `M4B_Metadata_Fixer_v2.bat` corrects tags on an existing M4B while preserving its audio and chapters and creating a backup.
 
-The `combine` and `fix-metadata` subcommands are also available for command-line users. Run `python audiobook_chapters.py combine --help` or `python audiobook_chapters.py fix-metadata --help` for their options.
+See [Audiobook_Tools_User_Guide.md](Audiobook_Tools_User_Guide.md) for their setup, instructions, and limitations.
 
-## Existing Windows tools
+## Supported audio and safeguards
 
-- `Audiobook_Combiner_FIXED_v3.bat` combines multiple audio files into an M4B.
-- `M4B_Metadata_Fixer_v2.bat` updates tags on an existing M4B.
+The tools use FFmpeg and FFprobe for media processing. Supported source formats include MP3, M4A, AAC, WAV, FLAC, OGG, OPUS, WMA, and M4B where applicable.
 
-See [Audiobook_Tools_User_Guide.md](Audiobook_Tools_User_Guide.md) for their
-Windows workflows.
+The combine and chapter workflows create new output files and leave their source audio untouched. They check for existing outputs rather than overwriting them. Metadata-fixing workflows preserve the audio and chapters and create a backup before replacing the original M4B.
+
+## Platform availability
+
+- The desktop app and batch files are for Windows.
+- The Python command-line tool supports Windows, macOS, and Linux.
+- macOS and Linux desktop apps are not currently provided.
+
+## Project information
+
+See [AI_Disclosure.md](AI_Disclosure.md) for information about the project’s development.
