@@ -1,6 +1,8 @@
 # Audio Book Combiner and Metadata Fixer
 
 > **Windows desktop app available:** This project includes a portable Windows app. For instructions on using it, read [README-Windows.md](README-Windows.md). To build the app from source, see [BUILD-WINDOWS.md](BUILD-WINDOWS.md). Most users will want to simply download the built application from the Releases are on GitHub.
+>
+> ![Audio Book Combiner and Metadata Fixer](Audio-Book-Combiner-and-Metadata-Fixer.png)
 
 This repository contains Windows batch tools for combining audiobook tracks
 and fixing M4B metadata, a cross-platform Python command-line tool for adding
