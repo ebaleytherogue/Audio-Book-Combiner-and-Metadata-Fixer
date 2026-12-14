@@ -1,0 +1,6 @@
+# Include Python application source code in language statistics
+*.py linguist-detectable=true
+
+# Exclude legacy batch scripts from language statistics
+*.bat linguist-detectable=false
+*.cmd linguist-detectable=false
