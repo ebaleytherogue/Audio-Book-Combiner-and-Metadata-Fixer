@@ -17,6 +17,9 @@ env/
 /Incoming/
 /Output/
 
+# Personal roadmap for future Mac and Linux GUI work
+/Roadmap_for_Mac_and_Linux.md
+
 # Temporary files and processing logs
 *.tmp
 *.log
