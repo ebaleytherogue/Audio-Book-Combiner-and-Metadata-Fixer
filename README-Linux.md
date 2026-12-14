@@ -2,7 +2,7 @@
 
 This guide covers the project's **command-line tools** on Linux. The portable desktop app and the `.bat` launchers are Windows-only. The Python command-line tool supports combining audio, fixing M4B metadata, and creating or batch-processing chaptered audiobooks.
 
-**I am willing to tackle creating a LINUX GUI if users show interest.** If so, reach out to me.
+**I am willing to tackle creating a LINUX GUI if users show interest.** If so, start or join a discussion over in [the discussions section](https://github.com/ebaleytherogue/Audio-Book-Combiner-and-Metadata-Fixer/discussions)
 
 ## What you need
 
