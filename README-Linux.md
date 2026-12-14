@@ -2,6 +2,8 @@
 
 This guide covers the project's **command-line tools** on Linux. The portable desktop app and the `.bat` launchers are Windows-only. The Python command-line tool supports combining audio, fixing M4B metadata, and creating or batch-processing chaptered audiobooks.
 
+**I am willing to tackle creating a LINUX GUI if users show interest.** If so, reach out to me.
+
 ## What you need
 
 - A supported Linux distribution and a terminal
