@@ -1,6 +1,8 @@
 # Audio Book Combiner and Metadata Fixer on macOS and Linux
 
-**Compatibility is untested on macOS and Linux.** The two `.bat` launchers depend on Windows Command Prompt and embedded PowerShell. The repository has no Python entry point, so Python and a virtual environment are unnecessary. FFmpeg and FFprobe can perform the underlying media operations directly.
+The two `.bat` launchers depend on Windows Command Prompt and embedded PowerShell and are Windows-only. The chapter marker command-line tool, `audiobook_chapters.py`, runs on Windows, macOS, and Linux with Python 3.10+ and FFmpeg/FFprobe installed. It uses Python's standard library; no virtual environment or third-party Python packages are required. macOS and Linux compatibility has not yet been tested.
+
+See [README.md](README.md) for the cross-platform chapter tool's complete command-line guide. The examples below remain manual FFmpeg alternatives for combining files or fixing metadata.
 
 ## macOS · Terminal
 

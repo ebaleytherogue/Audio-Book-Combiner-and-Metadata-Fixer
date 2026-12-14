@@ -1,5 +1,5 @@
 # Audiobook Combiner & Metadata Fixer
-## User Guide — Version 3 Combiner / Version 2 Metadata Fixer
+## User Guide - Version 3 Combiner / Version 2 Metadata Fixer / Chapter Tool
 
 **Platform:** Windows 11  
 **Required software:** FFmpeg and FFprobe  
@@ -13,10 +13,11 @@
 2. [Before You Begin](#2-before-you-begin)
 3. [Using the Audiobook Combiner](#3-using-the-audiobook-combiner)
 4. [Using the M4B Metadata Fixer](#4-using-the-m4b-metadata-fixer)
-5. [Which BAT Should I Use?](#5-which-bat-should-i-use)
-6. [Troubleshooting](#6-troubleshooting)
-7. [Recommended Workflow](#7-recommended-workflow)
-8. [Script Version Reference](#8-script-version-reference)
+5. [Adding Chapters to an Existing Audio File](#5-adding-chapters-to-an-existing-audio-file)
+6. [Which Tool Should I Use?](#6-which-tool-should-i-use)
+7. [Troubleshooting](#7-troubleshooting)
+8. [Recommended Workflow](#8-recommended-workflow)
+9. [Script Version Reference](#9-script-version-reference)
 
 ---
 
@@ -344,22 +345,84 @@ Once satisfied, you can delete the `.before-metadata-fix.bak.m4b` backup to recl
 
 ---
 
-## 5. Which BAT Should I Use?
+## 5. Adding Chapters to an Existing Audio File
+
+The Windows app also offers this workflow from its home screen. It can process
+one file or recursively process a folder of audiobooks, with a choice of
+online chapter lookup, one shared periodic-marker interval, or an individual
+manual CSV map for each book. Folder mode mirrors the source subfolders under
+the chosen output directory. The app checks for existing chapters first. A
+single-file run prompts you to review an already-chaptered source; folder mode
+lists each file's chapter count and sets files that already have chapters to
+Skip by default. You can open a selected source in its default player and opt
+in to process a book if you still want a new chapter set.
+
+Use `audiobook_chapters.py` to create a new M4B with embedded chapter markers from one audio file. It accepts supported audio such as M4B, MP3, WAV, FLAC, M4A, AAC, OGG, OPUS, and WMA. The original file remains untouched.
+
+This command-line workflow works on Windows, macOS, and Linux. It requires Python 3.10 or later, plus FFmpeg and FFprobe on `PATH`. The tool uses no third-party Python packages. On macOS and Linux, use `python3` if `python` does not point to Python 3.
+
+Create a per-book edition research note from the project template, then fill in the identifying details you know:
+
+```text
+python audiobook_chapters.py init-notes "Book Research.md" --incoming-dir "D:\Audiobooks\Incoming"
+```
+
+Use those notes while looking online for chapter information that matches the exact recording. For verified story chapters, create a UTF-8 CSV with `start,title` columns. The first start must be `00:00:00`; each row marks the start of a chapter. For example:
+
+The app's Internet option searches the public AudioSilo Meta catalog using
+available audio tags and details from the notes. It presents candidate
+recordings for review and downloads chapter starts only after you confirm the
+edition. This sends the detected title, author, narrator, runtime, language,
+and any supplied ISBN/ASIN to the catalog. If no reliable match is found, use
+a manual CSV or periodic markers.
+
+When online lookup fails for selected books, the folder workflow offers a
+periodic-marker fallback after the main M4B creation run completes. Choose the
+books and one interval to use for them. Books you intentionally skipped and
+books with successful online maps are not included.
+
+```csv
+start,title
+00:00:00.000,Opening
+00:12:37.500,Chapter 1
+00:29:11.000,Chapter 2
+```
+
+If reliable story chapter times are unavailable, generate evenly spaced navigation points instead:
+
+```text
+python audiobook_chapters.py make-map "Long Book.mp3" --interval-minutes 15
+```
+
+Review the map, then create the chaptered M4B:
+
+```text
+python audiobook_chapters.py add-chapters "Long Book.mp3" --incoming-dir "D:\Audiobooks\Incoming" --output-dir "D:\Audiobooks\Output" --chapter-map "Long Book.chapters.csv" --notes "Book Research.md"
+```
+
+Relative audio, chapter-map, and notes paths are looked up in Incoming first. Absolute paths remain valid. Without `--output-dir`, the default output is `Long Book.chaptered.m4b` beside the input. An explicit `--output` filename overrides `--output-dir`. The tool refuses to overwrite existing files. If the input already has chapters, it first asks you to review the source and type `REVIEWED`; it then asks for a final `CREATE` confirmation and verifies the output's audio and chapter data with FFprobe. M4B input is stream-copied; other supported audio is encoded to AAC at 96 kbps by default. Use `--bitrate 128k` to choose another rate. The optional research-notes file is copied beside the output for reference.
+
+For complete command help, run `python audiobook_chapters.py --help`. Full setup and command examples are in [README.md](README.md).
+
+For folder processing from the command line, run `batch-add-chapters` with
+`--mode internet`, `--mode interval`, or `--mode manual`; see the complete
+examples in [README.md](README.md).
+
+## 6. Which Tool Should I Use?
 
 | Situation | Use |
 |---|---|
-| Book contains 30 MP3 chapters | Combiner v3 |
-| Book has multiple numbered subfolders containing MP3s | Combiner v3 |
-| Book contains WAV or FLAC chapter files | Combiner v3 |
+| Book contains multiple audio chapter files | Combiner v3 |
+| Book has multiple numbered subfolders containing audio | Combiner v3 |
+| Book has one audio file that needs chapter markers | `audiobook_chapters.py` |
 | Book already has one M4B but wrong metadata | Metadata Fixer v2 |
 | M4B has no author or year | Metadata Fixer v2 |
 | M4B is already working perfectly | Neither |
-| ZAB archive contains one M4B | Extract M4B; fixer only if needed |
-| M4B is missing chapter markers | Neither script can reconstruct them automatically |
+| ZAB archive contains one M4B | Extract M4B; use fixer or chapter tool only if needed |
 
 ---
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 ### Combiner says there are too few audio files
 
@@ -400,6 +463,8 @@ C:\apps\ffmpeg\bin\ffmpeg.exe
 C:\apps\ffmpeg\bin\ffprobe.exe
 ```
 
+The cross-platform chapter tool looks for `ffmpeg` and `ffprobe` on `PATH` by default. If they are installed elsewhere, supply their executable paths with `--ffmpeg` and `--ffprobe`.
+
 ### Can I delete the original files?
 
 Yes, but only after verifying the completed audiobook.
@@ -408,7 +473,7 @@ The combiner does not delete source files. The metadata fixer creates a backup t
 
 ---
 
-## 7. Recommended Workflow
+## 8. Recommended Workflow
 
 For every new audiobook:
 
@@ -419,13 +484,14 @@ For every new audiobook:
 5. Test the completed M4B in Jellyfin and Volume.
 6. Delete the old source folder only after confirming the output is good.
 7. If you instead receive an existing M4B with poor metadata, run the **Metadata Fixer v2**.
-8. Verify the corrected M4B and remove its backup when satisfied.
+8. If a single audio file has no useful chapters, prepare a chapter map and run `audiobook_chapters.py`.
+9. Verify the corrected M4B and remove its backup when satisfied.
 
 **Golden rule:** Never delete the original audio until you have verified the replacement.
 
 ---
 
-## 8. Script Version Reference
+## 9. Script Version Reference
 
 | Script | Version | Confirmation |
 |---|---|---|
