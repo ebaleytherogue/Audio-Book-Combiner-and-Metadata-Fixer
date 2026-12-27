@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Sequence
 
 import audiobook_research as chapter_research
+import subtitle_extractor as subtitles
 
 
 SUPPORTED_AUDIO_SUFFIXES = {
@@ -881,12 +882,57 @@ def batch_add_chapters(args: argparse.Namespace) -> None:
         run_periodic_fallback(args, periodic_fallback, folder, output_dir, ffmpeg, ffprobe)
 
 
+def list_subtitles(args) -> None:
+    tracks = subtitles.probe_tracks(resolve_tool(args.ffprobe, "FFprobe"), Path(args.video))
+    if not tracks:
+        print("No embedded subtitle tracks found.")
+    for track in tracks:
+        print(f"Stream {track.index}: {track.name} | {track.language} | {track.codec} | {', '.join(track.flags) or '-'} | {track.compatibility}")
+
+
+def extract_subtitles(args) -> None:
+    source = Path(args.video).expanduser().resolve()
+    folder = Path(args.output_dir).expanduser().resolve()
+    tracks = subtitles.probe_tracks(resolve_tool(args.ffprobe, "FFprobe"), source)
+    selected = [t for t in tracks if t.supported] if args.all else [t for t in tracks if t.index in args.streams]
+    if not args.all and set(args.streams) != {t.index for t in selected}:
+        raise subtitles.SubtitleError("One or more requested absolute stream indexes are not subtitle tracks.")
+    if not selected:
+        raise subtitles.SubtitleError("No compatible subtitle tracks selected.")
+    subtitles.validate_folder(folder)
+    ffmpeg = resolve_tool(args.ffmpeg, "FFmpeg")
+    plan = subtitles.plan_extractions(source, folder, selected, args.title)
+    failures = 0
+    for item in plan:
+        result = subtitles.extract_one(ffmpeg, source, item)
+        print(f"{result.status}: {item.path}{' - ' + result.detail if result.detail else ''}")
+        failures += result.status != "Successful"
+    if failures:
+        raise subtitles.SubtitleError(f"{failures} of {len(plan)} requested tracks were not extracted.")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Audiobook combining, metadata, and chapter tools for Windows, macOS, and Linux.",
+        description="Audiobook combining, metadata, chapters, and video subtitle tools for Windows, macOS, and Linux.",
         epilog="Chapter map CSV columns: start,title. Times may be HH:MM:SS.mmm, MM:SS.mmm, or seconds."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    listing = subparsers.add_parser("list-subtitles", help="List embedded video subtitle tracks and absolute stream indexes.")
+    listing.add_argument("video", help="Source video file")
+    listing.add_argument("--ffprobe", default="ffprobe")
+    listing.set_defaults(func=list_subtitles)
+
+    extraction = subparsers.add_parser("extract-subtitles", help="Extract selected text subtitle tracks as SRT without overwriting.")
+    extraction.add_argument("video", help="Source video file")
+    extraction.add_argument("--output-dir", required=True, help="Existing destination folder")
+    selection = extraction.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--streams", nargs="+", type=int, help="Absolute stream indexes from list-subtitles")
+    selection.add_argument("--all", action="store_true", help="Extract all compatible text subtitle tracks")
+    extraction.add_argument("--title", help="Movie or show name (default: video filename stem)")
+    extraction.add_argument("--ffmpeg", default="ffmpeg")
+    extraction.add_argument("--ffprobe", default="ffprobe")
+    extraction.set_defaults(func=extract_subtitles)
 
     notes = subparsers.add_parser("init-notes", help="Copy the edition-research Markdown template for a book.")
     notes.add_argument("output", help="Destination .md path for the per-book research notes")
@@ -966,7 +1012,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args.func(args)
         return 0
-    except (ChapterToolError, chapter_research.ResearchError, OSError, subprocess.SubprocessError) as exc:
+    except (ChapterToolError, chapter_research.ResearchError, subtitles.SubtitleError, OSError, subprocess.SubprocessError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

@@ -4,13 +4,15 @@
 
 Extract the complete Windows ZIP and run `Audio Book Combiner and Metadata Fixer.exe` from the extracted folder. Keep `_internal` beside the EXE. The app uses FFmpeg and FFprobe for media operations; install them and add them to `PATH`, or set their executable paths under **File > Preferences**.
 
-The home screen offers three workflows:
+The Media Tools home screen offers four workflows:
 
 - **Combine audio files** lets you choose a source folder, review natural file order and tags, and create an M4B.
 - **Fix M4B metadata** lets you review and correct tags, then replaces the M4B after creating a backup.
 - **Add chapter markers** supports one audio file or a folder of audiobooks (including subfolders), with online chapter lookup, periodic markers, or manual CSV maps.
 
-All three workflows are available from the desktop app. The chapter and combine workflows leave source audio unchanged. The metadata fixer creates a backup before replacing the selected M4B.
+- **Extract subtitles** exports one or more embedded text subtitle tracks from a video as SRT files.
+
+All four workflows are available from the desktop app. The chapter, combine and subtitle workflows leave source media unchanged. The metadata fixer creates a backup before replacing the selected M4B.
 
 ## Preferences
 
@@ -18,6 +20,7 @@ Choose **File > Preferences** to set:
 
 - **Incoming books**: the initial location for selecting audiobooks and the base for relative research/map paths.
 - **Output books**: the default destination for chaptered M4B files.
+- **Subtitle Extractions**: the independent destination folder for extracted SRT files. Browse to an existing writable folder; it is remembered between sessions.
 - **FFmpeg executable** and **FFprobe executable**: command names on `PATH` or full paths to the programs.
 - **Display FFmpeg console window during processing**: show or hide FFmpeg's own output window during desktop workflows. Enabled by default; the app's progress window remains available either way.
 - **Remember window location between sessions**: restores the main window's last screen position when it remains on a connected display. If the saved position is off-screen, the app opens centered.
@@ -28,7 +31,7 @@ The first time either research-notes button is used, Windows displays its native
 
 The package includes [AI_Disclosure.md](AI_Disclosure.md), also available from the app's **Help > AI Disclosure** menu.
 
-The main window opens centered on first launch and remembers its last screen position by default. Change this behavior under **File > Preferences**. If a remembered position is no longer visible, the app opens centered.
+The main window opens centered on first launch and remembers its last screen position by default. Change this behavior under **File > Preferences**. If the remembered position cannot accommodate the home window, the app opens centered. The Media Tools home screen automatically fits all four workflow buttons and has a fixed size; guided workflow pages remain resizable. Returning home restores the fitted size.
 
 ## Add chapter markers
 
@@ -41,6 +44,15 @@ Manual CSV maps use UTF-8 with `start,title` columns. Folder mode creates or ope
 Review the chapter list and output summary before creating the M4B. M4B input is stream-copied. Other supported audio input is encoded to AAC at 96 kbps by default. The app verifies that the output has audio and the expected chapter titles and boundaries; test the result in your playback apps before replacing a library copy.
 
 The source file is not modified. Existing output files are not overwritten.
+
+## Extract subtitles
+
+1. Open **Extract subtitles** from the home screen or Workflows menu. Browse for a video (MP4, MKV, M4V, MOV, AVI, TS, M2TS, WebM, or All files). The last video folder is remembered independently of Incoming books. If the extraction folder is unavailable, the app offers to open Preferences.
+2. Review the tracks detected by FFprobe, including names, language, absolute stream index, codec and Default/Forced/SDH flags. Select one or more compatible tracks or use Select all / Deselect all. Edit the movie/show name if desired; the video's filename stem is the default. Review the filename preview.
+3. Review the selected tracks, output filenames and destination. Choose **Extract Subtitles**. Existing files are marked and skipped, never replaced; duplicate track names receive numeric suffixes.
+4. Review each successful, failed, skipped or cancelled track. Open the destination folder, extract another video, or return home.
+
+Output names use `Movie or Show Name_Subtitle Name.srt`. Missing track titles are derived from language, flags or stream index. Text-based SubRip, MOV_TEXT, ASS, SSA and WebVTT can be converted to UTF-8 SRT; some styling and positioning may be lost. Image-based PGS, VobSub and DVB tracks are listed but disabled because they require OCR. The workflow preserves playback-relative timing without intentional cue merging or retiming. The source video is not modified and Internet access is not required.
 
 ## Command-line use
 
@@ -57,3 +69,12 @@ python .\audiobook_chapters.py batch-add-chapters "D:\Audiobooks\Incoming" --mod
 For `batch-add-chapters`, choose `--mode internet`, `--mode interval`, or `--mode manual`. The command-line Internet flow reviews each matching recording before using its chapter times. Manual mode expects a `<book>.chapters.csv` beside each audio file. Folder structures are mirrored in the output folder.
 
 See [README.md](README.md) for the complete command-line guide and [Audiobook_Tools_User_Guide.md](Audiobook_Tools_User_Guide.md) for the existing Windows tool instructions.
+
+To list and extract subtitles from a video:
+
+```powershell
+python .\audiobook_chapters.py list-subtitles "D:\Videos\Movie.mp4"
+python .\audiobook_chapters.py extract-subtitles "D:\Videos\Movie.mp4" --all --output-dir "D:\Subtitles"
+```
+
+Use `--streams 2 4` instead of `--all` to select specific absolute indexes from the listing. The destination folder must exist.

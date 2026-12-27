@@ -42,11 +42,13 @@ try {
     $RequiredFiles = @(
         "README-Windows.md",
         "README.md",
+        "ChangeLog.md",
         "AI_Disclosure.md",
         "Audiobook_Tools_User_Guide.md",
         "Audio Book Combiner and Metadata Fixer_About_Mac_and_Linux.md",
         "audiobook_chapters.py",
         "audiobook_research.py",
+        "subtitle_extractor.py",
         "Audiobook_Combiner_FIXED_v3.bat",
         "M4B_Metadata_Fixer_v2.bat"
     )

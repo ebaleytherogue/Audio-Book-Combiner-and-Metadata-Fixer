@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import webbrowser
+import queue
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 import tkinter as tk
@@ -19,6 +20,7 @@ from urllib.parse import quote_plus
 
 import audiobook_chapters as chapter_cli
 import audiobook_research as chapter_research
+import subtitle_extractor as subtitles
 
 
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -43,6 +45,7 @@ def load_preferences() -> dict:
     return {
         "incoming_dir": str(APP_DIR / "Incoming"),
         "output_dir": str(APP_DIR / "Output"),
+        "subtitle_extractions_dir": "",
         "ffmpeg": "ffmpeg",
         "ffprobe": "ffprobe",
     }
@@ -71,9 +74,11 @@ def existing_folder(value: str | Path | None) -> str:
 class AudioBookApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
+        # Do not display an undersized window before Tk has measured the home page.
+        self.withdraw()
         self.title(APP_NAME)
-        self.geometry("1040x740")
-        self.minsize(850, 620)
+        self._workflow_maxsize = self.maxsize()
+        self._home_size: tuple[int, int] | None = None
         self.preferences = load_preferences()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.current_page: ttk.Frame | None = None
@@ -86,8 +91,9 @@ class AudioBookApp(tk.Tk):
         self.log_offset = 0
         self._set_style()
         self._build_menu()
-        self.after_idle(self._restore_window_location)
         self.show_home()
+        self._restore_window_location()
+        self.deiconify()
 
     def _set_style(self) -> None:
         style = ttk.Style(self)
@@ -112,17 +118,26 @@ class AudioBookApp(tk.Tk):
         workflow_menu.add_command(label="Combine audio files…", command=self.start_combiner_workflow)
         workflow_menu.add_command(label="Fix M4B metadata…", command=self.start_metadata_workflow)
         workflow_menu.add_command(label="Add chapter markers…", command=self.start_chapter_workflow)
+        workflow_menu.add_command(label="Extract subtitles…", command=self.start_subtitle_workflow)
         menu.add_cascade(label="Workflows", menu=workflow_menu)
 
         help_menu = tk.Menu(menu, tearoff=False)
         help_menu.add_command(label="Windows quick start", command=self.open_windows_readme)
         help_menu.add_command(label="AI Disclosure", command=self.open_ai_disclosure)
         help_menu.add_command(label="Command-line help", command=self.show_cli_help)
-        help_menu.add_command(label="About", command=lambda: messagebox.showinfo(APP_NAME, "Audiobook tools with a cross-platform command-line workflow."))
+        help_menu.add_command(label="About", command=lambda: messagebox.showinfo(APP_NAME, "Audiobook and subtitle tools with a cross-platform command-line workflow."))
         menu.add_cascade(label="Help", menu=help_menu)
         self.config(menu=menu)
 
-    def _replace_page(self, title: str, subtitle: str = "") -> ttk.Frame:
+    def _replace_page(self, title: str, subtitle: str = "", *, home: bool = False) -> ttk.Frame:
+        if not home and self._home_size is not None:
+            # The landing page is fixed-size, but workflow pages need room for
+            # tables, subtitle previews and chapter maps. Restore their sizing.
+            self.minsize(850, 620)
+            self.maxsize(*self._workflow_maxsize)
+            self.resizable(True, True)
+            self.geometry("1040x740")
+            self._home_size = None
         if self.current_page:
             self.current_page.destroy()
         page = ttk.Frame(self, padding=24)
@@ -134,21 +149,36 @@ class AudioBookApp(tk.Tk):
         return page
 
     def show_home(self) -> None:
-        page = self._replace_page("Audiobook Tools", "Choose a workflow. Your Incoming and Output folders can be set in File > Preferences.")
+        page = self._replace_page("Media Tools", "Choose a workflow. Your media folders can be set in File > Preferences.", home=True)
         choices = ttk.Frame(page)
         choices.pack(fill="x", pady=(18, 12))
         for label, detail, action in [
             ("Combine audio files", "Combine an audiobook assembled from multiple tracks.", self.start_combiner_workflow),
             ("Fix M4B metadata", "Correct tags on an existing M4B without re-encoding its audio.", self.start_metadata_workflow),
             ("Add chapter markers", "Create a chaptered M4B from one audio file or a folder of audiobooks.", self.start_chapter_workflow),
+            ("Extract subtitles", "Extract embedded subtitle tracks from a video file into individual SRT files.", self.start_subtitle_workflow),
         ]:
             box = ttk.LabelFrame(choices, text=label, style="Section.TLabelframe", padding=16)
             box.pack(fill="x", pady=8)
             ttk.Label(box, text=detail, wraplength=760).pack(side="left", fill="x", expand=True)
             ttk.Button(box, text="Open", style="Workflow.TButton", command=action).pack(side="right", padx=(16, 0))
         ttk.Label(page, text="The chapter workflow and command-line tool create a new output file and preserve the source.", wraplength=900).pack(anchor="w", pady=(16, 0))
+        # Measure the complete layout using the current font, theme and DPI.
+        # Setting a geometry before this measurement can leave the fourth card
+        # clipped; using the mapped window's size during startup can likewise
+        # return an obsolete minimum size.
+        self.update_idletasks()
+        width = max(850, page.winfo_reqwidth())
+        height = page.winfo_reqheight()
+        if self.state() == "zoomed":
+            self.state("normal")
+        self._home_size = (width, height)
+        self.minsize(width, height)
+        self.maxsize(width, height)
+        self.geometry(f"{width}x{height}")
+        self.resizable(False, False)
 
-    def show_preferences(self) -> None:
+    def show_preferences(self) -> tk.Toplevel:
         dialog = tk.Toplevel(self)
         dialog.title("Preferences")
         dialog.transient(self)
@@ -160,38 +190,48 @@ class AudioBookApp(tk.Tk):
         values = {
             "Incoming books": tk.StringVar(value=self.preferences.get("incoming_dir", "")),
             "Output books": tk.StringVar(value=self.preferences.get("output_dir", "")),
+            "Subtitle Extractions": tk.StringVar(value=os.path.normpath(self.preferences["subtitle_extractions_dir"]) if self.preferences.get("subtitle_extractions_dir") else ""),
             "FFmpeg executable": tk.StringVar(value=self.preferences.get("ffmpeg", "ffmpeg")),
             "FFprobe executable": tk.StringVar(value=self.preferences.get("ffprobe", "ffprobe")),
         }
         for row, (label, variable) in enumerate(values.items()):
             ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 14), pady=7)
             ttk.Entry(frame, textvariable=variable, width=66).grid(row=row, column=1, sticky="ew", pady=7)
-            if row < 2:
+            if row < 3:
                 ttk.Button(frame, text="Browse…", command=lambda var=variable: self._choose_folder(var)).grid(row=row, column=2, padx=(8, 0), pady=7)
             else:
                 ttk.Button(frame, text="Browse…", command=lambda var=variable: self._choose_executable(var)).grid(row=row, column=2, padx=(8, 0), pady=7)
         frame.columnconfigure(1, weight=1)
 
         remember_location = tk.BooleanVar(value=self.preferences.get("remember_window_location", True))
-        ttk.Checkbutton(frame, text="Remember window location between sessions", variable=remember_location).grid(row=4, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ttk.Checkbutton(frame, text="Remember window location between sessions", variable=remember_location).grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         show_ffmpeg_console = tk.BooleanVar(value=self.preferences.get("show_ffmpeg_console", True))
-        ttk.Checkbutton(frame, text="Display FFmpeg console window during processing", variable=show_ffmpeg_console).grid(row=5, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Checkbutton(frame, text="Display FFmpeg console window during processing", variable=show_ffmpeg_console).grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         editor_status = "Open with chooser already used" if self.preferences.get("markdown_open_with_completed") else "Open with chooser appears the first time notes are opened"
-        ttk.Label(frame, text="Markdown file editor: " + editor_status, wraplength=500).grid(row=6, column=0, columnspan=2, sticky="w", pady=(12, 0))
-        ttk.Button(frame, text="Forget default file editor", command=self.forget_markdown_editor).grid(row=6, column=2, sticky="e", pady=(12, 0))
-        ttk.Label(frame, text="Windows' Always choice may set the system-wide .md default. Forget resets this app's chooser state; it does not change Windows' file association.", wraplength=720).grid(row=7, column=0, columnspan=3, sticky="w", pady=(5, 0))
+        ttk.Label(frame, text="Markdown file editor: " + editor_status, wraplength=500).grid(row=7, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        ttk.Button(frame, text="Forget default file editor", command=self.forget_markdown_editor).grid(row=7, column=2, sticky="e", pady=(12, 0))
+        ttk.Label(frame, text="Windows' Always choice may set the system-wide .md default. Forget resets this app's chooser state; it does not change Windows' file association.", wraplength=720).grid(row=8, column=0, columnspan=3, sticky="w", pady=(5, 0))
 
         actions = ttk.Frame(frame)
-        actions.grid(row=8, column=0, columnspan=3, sticky="e", pady=(18, 0))
+        actions.grid(row=9, column=0, columnspan=3, sticky="e", pady=(18, 0))
         ttk.Button(actions, text="Cancel", command=dialog.destroy).pack(side="right", padx=(8, 0))
 
         def save() -> None:
             updated = dict(self.preferences)
+            subtitle_dir = values["Subtitle Extractions"].get().strip()
+            if subtitle_dir:
+                subtitle_dir = str(Path(subtitle_dir).expanduser().resolve())
+                try:
+                    subtitles.validate_folder(Path(subtitle_dir))
+                except (subtitles.SubtitleError, OSError) as exc:
+                    messagebox.showerror("Subtitle Extractions", str(exc), parent=dialog)
+                    return
             updated.update({
                 "incoming_dir": values["Incoming books"].get().strip(),
                 "output_dir": values["Output books"].get().strip(),
+                "subtitle_extractions_dir": subtitle_dir,
                 "ffmpeg": values["FFmpeg executable"].get().strip() or "ffmpeg",
                 "ffprobe": values["FFprobe executable"].get().strip() or "ffprobe",
                 "remember_window_location": remember_location.get(),
@@ -206,13 +246,16 @@ class AudioBookApp(tk.Tk):
             dialog.destroy()
 
         ttk.Button(actions, text="Save", command=save).pack(side="right")
-        dialog.geometry("820x455")
+        dialog.geometry("860x510")
+        return dialog
 
     def _restore_window_location(self) -> None:
         self.update_idletasks()
         left, top = self.winfo_vrootx(), self.winfo_vrooty()
         right, bottom = left + self.winfo_vrootwidth(), top + self.winfo_vrootheight()
-        width, height = self.winfo_width(), self.winfo_height()
+        # Startup occurs before the window is mapped. Use the measured home
+        # dimensions, not the provisional dimensions returned by winfo_width.
+        width, height = self._home_size or (self.winfo_width(), self.winfo_height())
         if not self.preferences.get("remember_window_location", True):
             self._center_window(left, top, right, bottom, width, height)
             return
@@ -222,10 +265,10 @@ class AudioBookApp(tk.Tk):
             return
         try:
             x, y = int(location["x"]), int(location["y"])
-            if x < left or y < top or x + 300 > right or y + 200 > bottom:
+            if x < left or y < top or x + width > right or y + height > bottom:
                 self._center_window(left, top, right, bottom, width, height)
                 return
-            self.geometry(f"{self.winfo_width()}x{self.winfo_height()}{x:+d}{y:+d}")
+            self.geometry(f"{width}x{height}{x:+d}{y:+d}")
         except (KeyError, TypeError, ValueError, tk.TclError):
             self._center_window(left, top, right, bottom, width, height)
 
@@ -248,13 +291,263 @@ class AudioBookApp(tk.Tk):
     def _choose_folder(variable: tk.StringVar) -> None:
         selected = filedialog.askdirectory(initialdir=existing_folder(variable.get()))
         if selected:
-            variable.set(selected)
+            variable.set(os.path.normpath(selected))
 
     @staticmethod
     def _choose_executable(variable: tk.StringVar) -> None:
         selected = filedialog.askopenfilename(initialdir=existing_folder(Path(variable.get()).parent if variable.get() else None), filetypes=[("Executable", "*.exe"), ("All files", "*.*")])
         if selected:
             variable.set(selected)
+
+    def start_subtitle_workflow(self) -> None:
+        self.subtitle_source = None
+        self.subtitle_tracks = []
+        self.subtitle_selected = set()
+        self.subtitle_title = ""
+        self._subtitle_source_page()
+
+    def _subtitle_destination(self) -> Path | None:
+        configured = self.preferences.get("subtitle_extractions_dir")
+        try:
+            if not configured:
+                raise subtitles.SubtitleError("Set the Subtitle Extractions folder in Preferences first.")
+            folder = Path(configured).expanduser().resolve()
+            subtitles.validate_folder(folder)
+            return folder
+        except (subtitles.SubtitleError, OSError) as exc:
+            if not messagebox.askyesno("Subtitle Extractions", f"{exc}\n\nOpen Preferences now?", parent=self):
+                return None
+            previous = self.preferences.get("subtitle_extractions_dir")
+            self.wait_window(self.show_preferences())
+            configured = self.preferences.get("subtitle_extractions_dir")
+            if not configured:
+                return None
+            try:
+                folder = Path(configured).expanduser().resolve()
+                subtitles.validate_folder(folder)
+                return folder
+            except (subtitles.SubtitleError, OSError) as err:
+                if configured != previous:
+                    messagebox.showerror("Subtitle Extractions", str(err), parent=self)
+                return None
+
+    def _subtitle_source_page(self) -> None:
+        page = self._replace_page("1 of 3 | Select a video file", "Choose one video containing embedded subtitle tracks.")
+        source_var = tk.StringVar(value=str(self.subtitle_source or ""))
+        row = ttk.Frame(page)
+        row.pack(fill="x", pady=12)
+        ttk.Entry(row, textvariable=source_var).pack(side="left", fill="x", expand=True)
+
+        def browse() -> None:
+            selected = filedialog.askopenfilename(parent=self, title="Select a video file", initialdir=existing_folder(self.preferences.get("last_video_dir")), filetypes=[("Video files", " ".join("*" + ext for ext in subtitles.VIDEO_SUFFIXES)), ("All files", "*.*")])
+            if selected:
+                source_var.set(os.path.normpath(selected))
+
+        ttk.Button(row, text="Browse…", command=browse).pack(side="right", padx=(8, 0))
+
+        def next_step() -> None:
+            if not source_var.get().strip():
+                messagebox.showwarning("Video file", "Choose a source video first.", parent=self)
+                return
+            source = Path(source_var.get().strip()).expanduser().resolve()
+            folder = self._subtitle_destination()
+            if folder is None:
+                return
+            try:
+                ffprobe = chapter_cli.resolve_tool(self.preferences.get("ffprobe", "ffprobe"), "FFprobe")
+                tracks = subtitles.probe_tracks(ffprobe, source)
+            except (OSError, subtitles.SubtitleError, chapter_cli.ChapterToolError) as exc:
+                messagebox.showerror("Video file", str(exc), parent=self)
+                return
+            if not tracks:
+                messagebox.showinfo("No subtitles", "No embedded subtitle tracks were found. Choose another video.", parent=self)
+                return
+            if source != self.subtitle_source or tracks != self.subtitle_tracks:
+                self.subtitle_title = source.stem
+                self.subtitle_selected = set()
+            self.subtitle_source, self.subtitle_tracks = source, tracks
+            self.preferences["last_video_dir"] = str(source.parent)
+            try:
+                save_preferences(self.preferences)
+            except OSError as exc:
+                messagebox.showwarning("Preferences", f"Could not remember the video folder: {exc}", parent=self)
+            self._subtitle_tracks_page()
+
+        self._wizard_buttons(page, back=self.show_home, next_command=next_step, next_text="Next")
+
+    def _subtitle_tracks_page(self) -> None:
+        page = self._replace_page("2 of 3 | Select subtitle tracks", f"Source: {self.subtitle_source}")
+        name = tk.StringVar(value=self.subtitle_title)
+        ttk.Label(page, text="Movie or show name").pack(anchor="w")
+        ttk.Entry(page, textvariable=name).pack(fill="x", pady=(2, 8))
+        controls = ttk.Frame(page)
+        controls.pack(fill="x")
+        count = tk.StringVar()
+        ttk.Label(controls, textvariable=count).pack(side="left")
+        choices = {t.index: tk.BooleanVar(value=t.supported and t.index in self.subtitle_selected) for t in self.subtitle_tracks}
+        table = ttk.Frame(page)
+        table.pack(fill="both", expand=True, pady=6)
+        canvas = tk.Canvas(table, height=180, highlightthickness=0)
+        yscroll = ttk.Scrollbar(table, orient="vertical", command=canvas.yview)
+        xscroll = ttk.Scrollbar(table, orient="horizontal", command=canvas.xview)
+        canvas.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        yscroll.grid(row=0, column=1, sticky="ns")
+        xscroll.grid(row=1, column=0, sticky="ew")
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+        rows = ttk.Frame(canvas)
+        canvas.create_window((0, 0), window=rows, anchor="nw")
+        rows.bind("<Configure>", lambda event: canvas.configure(scrollregion=canvas.bbox("all")))
+        for col, heading in enumerate(("Select", "Stream", "Track name", "Language", "Codec", "Flags", "Compatibility")):
+            ttk.Label(rows, text=heading, font=("Segoe UI", 10, "bold")).grid(row=0, column=col, sticky="w", padx=5, pady=4)
+        preview = tk.Text(page, height=4, wrap="none", state="disabled")
+
+        def refresh(*_args) -> None:
+            self.subtitle_title = name.get()
+            self.subtitle_selected = {t.index for t in self.subtitle_tracks if t.supported and choices[t.index].get()}
+            selected = [t for t in self.subtitle_tracks if t.index in self.subtitle_selected]
+            count.set(f"{len(selected)} of {len(self.subtitle_tracks)} tracks selected")
+            plan = subtitles.plan_extractions(self.subtitle_source, Path(self.preferences["subtitle_extractions_dir"]), selected, self.subtitle_title)
+            preview.configure(state="normal")
+            preview.delete("1.0", "end")
+            preview.insert("end", "\n".join(item.path.name for item in plan) or "No tracks selected.")
+            preview.configure(state="disabled")
+
+        for row, track in enumerate(self.subtitle_tracks, 1):
+            check = ttk.Checkbutton(rows, variable=choices[track.index], command=refresh)
+            check.grid(row=row, column=0, padx=5, pady=3)
+            if not track.supported:
+                check.state(["disabled"])
+            for col, value in enumerate((str(track.index), track.name, track.language, track.codec, ", ".join(track.flags) or "—", track.compatibility), 1):
+                ttk.Label(rows, text=value, wraplength=230 if col == 2 else 0).grid(row=row, column=col, sticky="w", padx=5, pady=3)
+
+        def select_all(value: bool) -> None:
+            for track in self.subtitle_tracks:
+                choices[track.index].set(value and track.supported)
+            refresh()
+
+        ttk.Button(controls, text="Deselect all", command=lambda: select_all(False)).pack(side="right")
+        ttk.Button(controls, text="Select all", command=lambda: select_all(True)).pack(side="right", padx=8)
+        ttk.Label(page, text="Output filename preview").pack(anchor="w")
+        preview.pack(fill="x", pady=(2, 0))
+        name.trace_add("write", refresh)
+        refresh()
+
+        def review() -> None:
+            if not self.subtitle_title.strip() or not self.subtitle_selected:
+                messagebox.showwarning("Select subtitles", "Enter a movie/show name and select at least one compatible track.", parent=self)
+                return
+            self._subtitle_review_page()
+
+        self._wizard_buttons(page, back=self._subtitle_source_page, next_command=review, next_text="Next")
+
+    def _subtitle_review_page(self) -> None:
+        folder = self._subtitle_destination()
+        if folder is None:
+            return
+        selected = [t for t in self.subtitle_tracks if t.index in self.subtitle_selected]
+        plan = subtitles.plan_extractions(self.subtitle_source, folder, selected, self.subtitle_title)
+        page = self._replace_page("3 of 3 | Review and extract", f"Source: {self.subtitle_source}\nDestination: {folder}")
+        ttk.Label(page, text=f"{len(plan)} selected tracks. Source video will remain unchanged.").pack(anchor="w", pady=6)
+        listing = tk.Text(page, height=12, wrap="word")
+        listing.pack(fill="both", expand=True)
+        for item in plan:
+            conflict = subtitles.existing_output(item.path)
+            listing.insert("end", f"{item.path.name}\n  Stream {item.track.index} | {item.track.compatibility}" + (" | EXISTS — will be skipped" if conflict else "") + "\n\n")
+        listing.configure(state="disabled")
+        ttk.Label(page, text="Existing files will not be overwritten. Unsupported styling may be lost in SRT.", wraplength=850).pack(anchor="w", pady=8)
+
+        def extract() -> None:
+            configured = self.preferences.get("subtitle_extractions_dir")
+            if not configured or Path(configured).expanduser().resolve() != folder:
+                self._subtitle_review_page()
+                return
+            try:
+                subtitles.validate_folder(folder)
+                ffmpeg = chapter_cli.resolve_tool(self.preferences.get("ffmpeg", "ffmpeg"), "FFmpeg")
+            except (OSError, subtitles.SubtitleError, chapter_cli.ChapterToolError) as exc:
+                messagebox.showerror("Extract subtitles", str(exc), parent=self)
+                return
+            self._subtitle_processing(ffmpeg, folder, plan)
+
+        self._wizard_buttons(page, back=self._subtitle_tracks_page, next_command=extract, next_text="Extract Subtitles")
+
+    def _subtitle_processing(self, ffmpeg: str, folder: Path, plan: list[subtitles.Extraction]) -> None:
+        dialog = tk.Toplevel(self)
+        dialog.title("Extracting subtitles")
+        dialog.transient(self)
+        dialog.grab_set()
+        dialog.geometry("650x160")
+        frame = ttk.Frame(dialog, padding=16)
+        frame.pack(fill="both", expand=True)
+        status = tk.StringVar(value="Starting extraction…")
+        ttk.Label(frame, textvariable=status, wraplength=600).pack(anchor="w")
+        progress = ttk.Progressbar(frame, maximum=len(plan))
+        progress.pack(fill="x", pady=12)
+        stop = threading.Event()
+        events = queue.Queue()
+        source = self.subtitle_source
+        show_console = self.preferences.get("show_ffmpeg_console", True)
+
+        def cancel() -> None:
+            stop.set()
+            status.set("Cancelling…")
+            cancel_button.state(["disabled"])
+
+        cancel_button = ttk.Button(frame, text="Cancel", command=cancel)
+        cancel_button.pack(anchor="e")
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+
+        def work() -> None:
+            for item in plan:
+                try:
+                    result = subtitles.extract_one(ffmpeg, source, item, cancel=stop, show_console=show_console)
+                except Exception as exc:
+                    result = subtitles.Result(item, "Failed", str(exc))
+                events.put(result)
+
+        results = []
+
+        def poll() -> None:
+            while not events.empty():
+                results.append(events.get_nowait())
+            progress.configure(value=len(results))
+            if len(results) == len(plan):
+                dialog.destroy()
+                self._subtitle_results(folder, results)
+                return
+            if not stop.is_set():
+                status.set(f"Extracting track {len(results) + 1} of {len(plan)}: {plan[len(results)].path.name}")
+            dialog.after(100, poll)
+
+        threading.Thread(target=work, daemon=True).start()
+        dialog.after(100, poll)
+
+    def _subtitle_results(self, folder: Path, results: list[subtitles.Result]) -> None:
+        page = self._replace_page("Subtitle extraction results", f"Destination: {folder}")
+        counts = {status: sum(r.status == status for r in results) for status in ("Successful", "Failed", "Skipped", "Cancelled")}
+        ttk.Label(page, text=f"Selected: {len(results)}  |  " + "  |  ".join(f"{key}: {value}" for key, value in counts.items())).pack(anchor="w", pady=8)
+        listing = tk.Text(page, wrap="word")
+        listing.pack(fill="both", expand=True)
+        for result in results:
+            listing.insert("end", f"{result.status}: {result.extraction.path.name}\n{result.detail}\n\n")
+        listing.configure(state="disabled")
+        buttons = ttk.Frame(page)
+        buttons.pack(fill="x", pady=12)
+
+        def open_folder() -> None:
+            try:
+                if os.name == "nt":
+                    os.startfile(str(folder))
+                else:
+                    webbrowser.open(folder.as_uri())
+            except OSError as exc:
+                messagebox.showerror("Destination folder", str(exc), parent=self)
+
+        ttk.Button(buttons, text="Return to Home", command=self.show_home).pack(side="left")
+        ttk.Button(buttons, text="Open Destination Folder", command=open_folder).pack(side="right")
+        ttk.Button(buttons, text="Extract Another Video", command=self.start_subtitle_workflow).pack(side="right", padx=8)
 
     def start_chapter_workflow(self) -> None:
         self.chapter_scope = tk.StringVar(value="single")

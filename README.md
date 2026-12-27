@@ -2,7 +2,7 @@
 
 ![Audio Book Combiner and Metadata Fixer](Audio-Book-Combiner-and-Metadata-Fixer.png)
 
-This project provides tools for combining audiobook tracks, correcting M4B metadata, and adding chapter markers. It includes a portable Windows desktop app, a cross-platform Python command-line tool, and two Windows batch tools.
+This project provides tools for combining audiobook tracks, correcting M4B metadata, adding chapter markers, and extracting embedded video subtitles. It includes a portable Windows desktop app, a cross-platform Python command-line tool, and two Windows batch tools.
 
 ## Choose a tool
 
@@ -12,16 +12,19 @@ This project provides tools for combining audiobook tracks, correcting M4B metad
 | Correct tags on an existing M4B | Windows app, Python command-line tool, or Windows batch metadata fixer |
 | Add researched, periodic, or manually mapped chapters to an audio file | Windows app or Python command-line tool |
 | Process a folder of audiobooks for chapter markers | Windows app or Python command-line tool |
+| Extract embedded video subtitles to SRT | Windows app or Python command-line tool |
 
 ## Windows desktop app
 
-The portable Windows app provides three guided workflows:
+The portable Windows app provides four guided workflows:
 
 - **Combine audio files** — Choose an audiobook folder, review the audio file order and proposed tags, and create a chaptered M4B.
 - **Fix M4B metadata** — Review and correct the tags on an existing M4B. The app creates a backup before replacing the original.
 - **Add chapter markers** — Create a chaptered M4B from one audio file or process a folder of books using online chapter lookup, periodic markers, or manual CSV maps.
 
-The app includes preferences for incoming and output folders, FFmpeg and FFprobe locations, and processing display options. The combine and chapter workflows leave their source audio unchanged. Existing output files are not overwritten.
+- **Extract subtitles** - Select embedded text subtitle tracks from a video and export individual SRT files.
+
+The app includes preferences for incoming and output folders, Subtitle Extractions, FFmpeg and FFprobe locations, and processing display options. The combine, chapter and subtitle workflows leave their source media unchanged. Existing output files are not overwritten.
 
 Download the portable app from [GitHub Releases](https://github.com/ebaleytherogue/Audio-Book-Combiner-and-Metadata-Fixer/releases). For installation and workflow instructions, see [README-Windows.md](README-Windows.md). To build the app from source, see [BUILD-WINDOWS.md](BUILD-WINDOWS.md).
 
@@ -33,6 +36,8 @@ The Python command-line tool works on Windows, macOS, and Linux. It supports:
 - **Fixing metadata** — Correct the tags on an M4B while preserving its audio and existing chapters. The original is kept as a backup.
 - **Adding chapters to one file** — Use a CSV chapter map or generate periodic navigation markers.
 - **Batch chapter processing** — Process a folder and its subfolders using online chapter research, periodic markers, or per-book CSV maps.
+
+- **Subtitle extraction** - List embedded subtitle tracks and extract selected streams or all compatible text tracks as SRT.
 
 The chapter workflow can also create edition research notes to help identify the exact recording. For online matching, it sends detected title, author, narrator, runtime, language, and any ISBN or ASIN supplied in the notes to the AudioSilo Meta service. Chapter timings are retrieved only after you select and confirm a matching recording.
 
@@ -100,3 +105,18 @@ The combine and chapter workflows create new output files and leave their source
 ## Project information
 
 See [AI_Disclosure.md](AI_Disclosure.md) for information about the project’s development.
+
+## Extract video subtitles
+
+Create the destination folder first. List tracks, then select the absolute stream indexes shown by the listing (the numbers are examples).
+
+```text
+python audiobook_chapters.py list-subtitles "Movie (Extended).mp4"
+python audiobook_chapters.py extract-subtitles "Movie (Extended).mp4" --streams 2 4 --output-dir "D:/Subtitles"
+```
+
+Use `--all` instead of `--streams` for every compatible text track. Use `--title` to override the movie/show name, otherwise the video filename stem is retained, including edition or episode identifiers. Outputs use `Movie_Track Name.srt`; duplicate track names receive suffixes and existing outputs are skipped. The CLI returns a nonzero exit status when a requested extraction fails or is skipped.
+
+MP4, MKV, M4V, MOV, AVI, TS, M2TS, WebM and other FFmpeg-readable video containers are supported when they contain compatible text subtitles. SubRip, MOV_TEXT, ASS, SSA and WebVTT can be converted to UTF-8 SRT; styling and positioning may be lost. Image-based PGS, VobSub and DVB subtitles require OCR and are not converted by this feature. Extraction is local and leaves the source video unchanged.
+
+See [ChangeLog.md](ChangeLog.md) for user-facing release history.

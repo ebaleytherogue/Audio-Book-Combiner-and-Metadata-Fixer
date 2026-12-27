@@ -1,6 +1,6 @@
 # Audio Book Combiner and Metadata Fixer on macOS
 
-This guide covers the project's **command-line tools** on macOS. The portable desktop app and the `.bat` launchers are Windows-only. The Python command-line tool supports combining audio, fixing M4B metadata, and creating or batch-processing chaptered audiobooks.
+This guide covers the project's **command-line tools** on macOS. The portable desktop app and the `.bat` launchers are Windows-only. The Python command-line tool supports combining audio, fixing M4B metadata, creating or batch-processing chaptered audiobooks, and extracting embedded video subtitles.
 
 **I am willing to tackle creating a Mac GUI if users show interest.** If so, start or join a discussion over in [the discussions section](https://github.com/ebaleytherogue/Audio-Book-Combiner-and-Metadata-Fixer/discussions)
 
@@ -178,3 +178,14 @@ Then play the M4B in an audiobook player and check several chapter boundaries be
 - **A path contains spaces:** Put the full path in double quotes, as shown in the examples.
 - **The command will not overwrite a file:** Choose a new output path or move the existing output first. The source file is left untouched.
 
+## Extract subtitles from videos
+
+Create an output folder, inspect the embedded subtitle track list, then choose the absolute stream indexes displayed in that list (example: 2 and 4).
+
+```bash
+mkdir -p "$HOME/Subtitles"
+python3 audiobook_chapters.py list-subtitles "$HOME/Movies/Movie.mkv"
+python3 audiobook_chapters.py extract-subtitles "$HOME/Movies/Movie.mkv" --streams 2 4 --output-dir "$HOME/Subtitles"
+```
+
+Use `--all` instead of `--streams` for all compatible text tracks. Optionally specify `--title "Movie (Extended)"` to override the filename stem. Output uses `Movie_Track Name.srt`; duplicate track names get suffixes and existing files are skipped. The source is unchanged. SRT, MOV_TEXT, ASS, SSA and WebVTT text tracks are supported, with some loss of styling or positioning. Image-based subtitles need OCR and are not supported. FFmpeg and FFprobe must be available, but no Internet access or third-party Python packages are needed.
