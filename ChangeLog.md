@@ -1,8 +1,15 @@
 # ChangeLog
 
-This file records user-facing changes to the Audio Book Combiner and Metadata Fixer.
+This file records user-facing changes to the Audiobook Combiner and Metadata Fixer.
 
-## Unreleased - targeting v1.1.0
+## Unreleased - targeting v1.1.1
+
+### Project Naming Standardization
+
+- Standardized the application title, Windows executable, distribution folder, archive filename, documentation and local build paths to use **Audiobook Combiner and Metadata Fixer**.
+- Retained the existing GitHub repository URL, user preferences location and compatibility with legacy media folder names.
+
+## v1.1.0 - 2026-12-27
 
 ### Extract Embedded Video Subtitles
 

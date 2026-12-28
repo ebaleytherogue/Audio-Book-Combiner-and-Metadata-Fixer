@@ -1,8 +1,8 @@
-# Audio Book Combiner and Metadata Fixer for Windows
+# Audiobook Combiner and Metadata Fixer for Windows
 
 ## Run the portable app
 
-Extract the complete Windows ZIP and run `Audio Book Combiner and Metadata Fixer.exe` from the extracted folder. Keep `_internal` beside the EXE. The app uses FFmpeg and FFprobe for media operations; install them and add them to `PATH`, or set their executable paths under **File > Preferences**.
+Extract the complete Windows ZIP and run `Audiobook Combiner and Metadata Fixer.exe` from the extracted folder. Keep `_internal` beside the EXE. The app uses FFmpeg and FFprobe for media operations; install them and add them to `PATH`, or set their executable paths under **File > Preferences**.
 
 The Media Tools home screen offers four workflows:
 

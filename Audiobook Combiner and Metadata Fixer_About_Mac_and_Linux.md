@@ -1,4 +1,4 @@
-# Audio Book Combiner and Metadata Fixer on macOS and Linux
+# Audiobook Combiner and Metadata Fixer on macOS and Linux
 
 The two `.bat` launchers depend on Windows Command Prompt and embedded PowerShell and are Windows-only. The chapter marker command-line tool, `audiobook_chapters.py`, runs on Windows, macOS, and Linux with Python 3.10+ and FFmpeg/FFprobe installed. It uses Python's standard library; no virtual environment or third-party Python packages are required. macOS and Linux compatibility has not yet been tested.
 

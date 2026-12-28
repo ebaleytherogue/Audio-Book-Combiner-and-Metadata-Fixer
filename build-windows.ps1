@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$AppName = "Audio Book Combiner and Metadata Fixer"
+$AppName = "Audiobook Combiner and Metadata Fixer"
 $DistRoot = Join-Path $RepoRoot "dist"
 $AppFolder = Join-Path $DistRoot $AppName
 
@@ -42,10 +42,11 @@ try {
     $RequiredFiles = @(
         "README-Windows.md",
         "README.md",
+        "Audiobook-Combiner-and-Metadata-Fixer.png",
         "ChangeLog.md",
         "AI_Disclosure.md",
         "Audiobook_Tools_User_Guide.md",
-        "Audio Book Combiner and Metadata Fixer_About_Mac_and_Linux.md",
+        "Audiobook Combiner and Metadata Fixer_About_Mac_and_Linux.md",
         "audiobook_chapters.py",
         "audiobook_research.py",
         "subtitle_extractor.py",
@@ -69,7 +70,7 @@ try {
         if ($Version -notmatch '^v?\d+\.\d+\.\d+([-.][A-Za-z0-9.-]+)?$') {
             throw "Version must look like 1.0.0, v1.0.0, or 1.0.0-rc1."
         }
-        $Archive = Join-Path $DistRoot ("Audio-Book-Combiner-Windows-x64-Portable_v{0}.zip" -f $Version.TrimStart('v'))
+        $Archive = Join-Path $DistRoot ("Audiobook-Combiner-Windows-x64-Portable_v{0}.zip" -f $Version.TrimStart('v'))
         if (Test-Path -LiteralPath $Archive) {
             Remove-Item -LiteralPath $Archive -Force
         }

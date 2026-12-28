@@ -1,4 +1,4 @@
-# Audio Book Combiner and Metadata Fixer on macOS
+# Audiobook Combiner and Metadata Fixer on macOS
 
 This guide covers the project's **command-line tools** on macOS. The portable desktop app and the `.bat` launchers are Windows-only. The Python command-line tool supports combining audio, fixing M4B metadata, creating or batch-processing chaptered audiobooks, and extracting embedded video subtitles.
 
@@ -36,7 +36,7 @@ Python must report version 3.10 or later. If Terminal says a command cannot be f
 Download and extract the repository ZIP from GitHub, or clone the repository if you use Git. In Terminal, change to the extracted project folder. For example:
 
 ```bash
-cd "$HOME/Downloads/Audio Book Combiner and Metadata Fixer"
+cd "$HOME/Downloads/Audiobook Combiner and Metadata Fixer"
 ```
 
 Use the actual folder location on your Mac. The project script, `audiobook_chapters.py`, should be in the folder shown by `pwd`:

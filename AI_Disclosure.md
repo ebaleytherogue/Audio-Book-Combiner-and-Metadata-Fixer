@@ -2,7 +2,7 @@
 
 I believe in being transparent about how this project is developed.
 
-The Audio Book Combiner and Metadata Fixer began as a personal project. I
+The Audiobook Combiner and Metadata Fixer began as a personal project. I
 created the original audiobook tools and have since used ChatGPT extensively
 to help refine, expand, debug, and improve their functionality. ChatGPT has
 also assisted with the new desktop interface and cross-platform chapter

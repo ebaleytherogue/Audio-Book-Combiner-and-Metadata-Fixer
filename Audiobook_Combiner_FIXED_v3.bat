@@ -34,7 +34,7 @@ echo   %BOOKROOT%
 echo.
 echo IMPORTANT:
 echo Run this only against ONE audiobook folder.
-echo Do NOT point it at your whole Audio Books library or an author folder.
+echo Do NOT point it at your whole Audiobooks library or an author folder.
 echo.
 
 rem Extract the embedded PowerShell helper from this BAT.
@@ -209,8 +209,8 @@ try {
 
     # Output always goes ONE LEVEL UP from the source-book folder.
     # Examples:
-    #   Audio Books\Anne Rice\Book Folder  -> Audio Books\Anne Rice\Book.m4b
-    #   Audio Books\Book Folder            -> Audio Books\Book.m4b
+    #   Audiobooks\Anne Rice\Book Folder  -> Audiobooks\Anne Rice\Book.m4b
+    #   Audiobooks\Book Folder            -> Audiobooks\Book.m4b
     $output = Join-Path $outputFolder $outputName
 
     if (Test-Path -LiteralPath $output) {

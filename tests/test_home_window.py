@@ -44,6 +44,9 @@ class HomeWindowTests(unittest.TestCase):
         self.assertTrue(footer.winfo_ismapped())
         self.assertLessEqual(footer.winfo_y() + footer.winfo_height(), height)
 
+    def test_application_title(self):
+        self.assertEqual(self.app.title(), "Audiobook Combiner and Metadata Fixer")
+
     def test_open_home_and_prevent_excessive_resize(self):
         self.assert_home_fits()
         self.app.geometry("850x620")

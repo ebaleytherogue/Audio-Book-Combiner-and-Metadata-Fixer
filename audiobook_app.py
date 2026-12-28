@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Windows desktop interface for Audio Book Combiner and Metadata Fixer."""
+"""Windows desktop interface for Audiobook Combiner and Metadata Fixer."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import subtitle_extractor as subtitles
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 TEMPLATE = RESOURCE_DIR / "templates" / "Chapter_Research_Notes.template.md"
-APP_NAME = "Audio Book Combiner and Metadata Fixer"
+APP_NAME = "Audiobook Combiner and Metadata Fixer"
 
 
 def preferences_path() -> Path:

@@ -1,4 +1,4 @@
-## Audio Book Combiner and Metadata Fixer v1.1.0
+## Audiobook Combiner and Metadata Fixer v1.1.0
 
 This release expands the audiobook toolkit with a new video subtitle extraction workflow. Extract one or more embedded text subtitle tracks from a video without changing the original media file.
 

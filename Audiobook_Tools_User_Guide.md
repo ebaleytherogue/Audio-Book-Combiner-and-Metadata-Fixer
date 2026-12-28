@@ -81,7 +81,7 @@ Do not attempt to execute them from inside the archive preview.
 Our successful library arrangement was:
 
 ```text
-H:\DLNA_Media\Books\Audio Books\
+H:\DLNA_Media\Books\Audiobooks\
     Anne Rice\
         2002 - Blackwood Farm.m4b
         2003 - Blood Canticle.m4b
@@ -102,7 +102,7 @@ Keep finished M4Bs directly inside their author's folder. This arrangement worke
 Suppose you have:
 
 ```text
-H:\DLNA_Media\Books\Audio Books\
+H:\DLNA_Media\Books\Audiobooks\
     Anne Rice\
         1982 - Cry to Heaven (read by Ray Hagen)\
             1_ Part I\
@@ -152,7 +152,7 @@ The author is suggested from the parent folder.
 
 Press **Enter** to accept the suggested author, or type a replacement author name.
 
-If the parent folder has a generic name such as `Audio Books`, the script asks you to enter the author manually.
+If the parent folder has a generic name such as `Audiobooks`, the script asks you to enter the author manually.
 
 **Step 4 — Inspect the audio-file order.**
 
@@ -249,7 +249,7 @@ Use the fixer when an existing M4B:
 For example:
 
 ```text
-H:\DLNA_Media\Books\Audio Books\
+H:\DLNA_Media\Books\Audiobooks\
     Anne Rice\
         2003 - Blood Canticle.m4b
 ```

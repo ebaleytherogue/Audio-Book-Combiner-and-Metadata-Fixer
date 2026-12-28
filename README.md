@@ -1,6 +1,6 @@
-# Audio Book Combiner and Metadata Fixer
+# Audiobook Combiner and Metadata Fixer
 
-![Audio Book Combiner and Metadata Fixer](Audio-Book-Combiner-and-Metadata-Fixer.png)
+![Audiobook Combiner and Metadata Fixer](Audiobook-Combiner-and-Metadata-Fixer.png)
 
 This project provides tools for combining audiobook tracks, correcting M4B metadata, adding chapter markers, and extracting embedded video subtitles. It includes a portable Windows desktop app, a cross-platform Python command-line tool, and two Windows batch tools.
 

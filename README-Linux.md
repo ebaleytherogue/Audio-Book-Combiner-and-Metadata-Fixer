@@ -1,4 +1,4 @@
-# Audio Book Combiner and Metadata Fixer on Linux
+# Audiobook Combiner and Metadata Fixer on Linux
 
 This guide covers the project's **command-line tools** on Linux. The portable desktop app and the `.bat` launchers are Windows-only. The Python command-line tool supports combining audio, fixing M4B metadata, creating or batch-processing chaptered audiobooks, and extracting embedded video subtitles.
 
@@ -53,7 +53,7 @@ If your distribution's Python is older than 3.10, install a newer Python using t
 Download and extract the repository ZIP from GitHub, or clone the repository if you use Git. Change to the extracted project directory. For example:
 
 ```bash
-cd "$HOME/Downloads/Audio Book Combiner and Metadata Fixer"
+cd "$HOME/Downloads/Audiobook Combiner and Metadata Fixer"
 ```
 
 Use the actual folder location on your system. Confirm that `audiobook_chapters.py` is in the current directory:
