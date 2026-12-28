@@ -400,7 +400,27 @@ Review the map, then create the chaptered M4B:
 python audiobook_chapters.py add-chapters "Long Book.mp3" --incoming-dir "D:\Audiobooks\Incoming" --output-dir "D:\Audiobooks\Output" --chapter-map "Long Book.chapters.csv" --notes "Book Research.md"
 ```
 
-Relative audio, chapter-map, and notes paths are looked up in Incoming first. Absolute paths remain valid. Without `--output-dir`, the default output is `Long Book.chaptered.m4b` beside the input. An explicit `--output` filename overrides `--output-dir`. The tool refuses to overwrite existing files. If the input already has chapters, it first asks you to review the source and type `REVIEWED`; it then asks for a final `CREATE` confirmation and verifies the output's audio and chapter data with FFprobe. M4B input is stream-copied; other supported audio is encoded to AAC at 96 kbps by default. Use `--bitrate 128k` to choose another rate. The optional research-notes file is copied beside the output for reference.
+Relative audio, chapter-map, and notes paths are looked up in Incoming first. Absolute paths remain valid. Without `--output-dir`, the default output is `Long Book.chaptered.m4b` beside the input. An explicit `--output` filename overrides `--output-dir`. The tool refuses to overwrite existing files. If the input already has chapters, it first asks you to review the source and type `REVIEWED`; it then asks for a final `CREATE` confirmation and verifies the output's audio and chapter data with FFprobe. M4B input is stream-copied; other supported audio is encoded with native AAC at 96 kbps by default. Use `--encoder libfdk_aac` and/or `--bitrate 128k` to choose another available encoder or target bitrate. The optional research-notes file is copied beside the output for reference.
+
+### Configurable audio encoding (Windows app and Python CLI)
+
+Open **File > Preferences > Audio Encoding** in the Windows application. Select FFmpeg Native AAC (`aac`, default) or Fraunhofer FDK AAC (`libfdk_aac`, when the configured FFmpeg supports it). Choose a bitrate preset or enter a custom target from 8–512 kbps. The default is 96 kbps; Restore Defaults resets the encoding choices. The settings are remembered between sessions, and the review screen displays the audio handling before processing.
+
+The app checks the configured FFmpeg executable for encoder availability. If FDK AAC is missing, the FDK option is disabled; configure a compatible executable in Preferences and use Check encoders to refresh. A previously selected encoder that becomes unavailable is never silently replaced. You can check FFmpeg in PowerShell with:
+
+```powershell
+ffmpeg -hide_banner -encoders | Select-String 'aac'
+```
+
+FDK AAC requires a compatible FFmpeg build; see [FFmpeg's documentation](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac). The application does not supply a specialized FDK-enabled binary. On macOS and Linux, use `grep aac` instead of `Select-String 'aac'`.
+
+The Python CLI supports `--encoder aac` or `--encoder libfdk_aac` and `--bitrate 128k` for `combine`, `add-chapters`, and `batch-add-chapters` (including periodic-marker fallback). For example:
+
+```text
+python audiobook_chapters.py combine "Book Audio" --author "Author Name" --encoder libfdk_aac --bitrate 128k
+```
+
+These controls only apply when encoding audio. Existing M4B chapter and metadata edits stream-copy audio; subtitle extraction is unaffected. Bitrate is a target, and supported rate/channel combinations vary by encoder. Higher rates cannot restore audio quality already lost to compression. The legacy standalone BAT combiner described in sections 1–3 still uses native AAC at 96 kbps.
 
 For complete command help, run `python audiobook_chapters.py --help`. Full setup and command examples are in [README.md](README.md).
 

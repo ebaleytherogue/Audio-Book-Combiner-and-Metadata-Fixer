@@ -31,6 +31,10 @@ SUPPORTED_AUDIO_SUFFIXES = {
     ".aac", ".flac", ".m4a", ".m4b", ".mp3", ".ogg", ".opus", ".wav", ".wma"
 }
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "Chapter_Research_Notes.template.md"
+AAC_ENCODERS = {"aac": "FFmpeg Native AAC", "libfdk_aac": "Fraunhofer FDK AAC"}
+DEFAULT_AAC_ENCODER = "aac"
+DEFAULT_AAC_BITRATE = "96k"
+AAC_BITRATE_PRESETS = (32, 48, 64, 80, 96, 128, 160, 192, 256, 320)
 
 
 class ChapterToolError(Exception):
@@ -73,6 +77,80 @@ def resolve_tool(value: str, label: str) -> str:
     if found:
         return found
     raise ChapterToolError(f"Could not find {label} '{value}'. Install FFmpeg and FFprobe or supply an executable path.")
+
+
+def normalize_aac_bitrate(value: str) -> str:
+    """Accept FFmpeg's bare bits/s or a number with a k suffix; return canonical form."""
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([kK]?)", str(value).strip())
+    if not match:
+        raise ChapterToolError("Enter an AAC bitrate between 8 and 512 kbps (CLI example: 96k).")
+    bits = float(match[1]) * (1000 if match[2] else 1)
+    if not math.isfinite(bits) or not 8000 <= bits <= 512000 or not bits.is_integer():
+        raise ChapterToolError("Enter an AAC bitrate between 8 and 512 kbps (CLI example: 96k).")
+    return f"{int(bits) // 1000}k" if bits % 1000 == 0 else str(int(bits))
+
+
+def bitrate_kbps(value: str) -> str:
+    normalized = normalize_aac_bitrate(value)
+    return normalized[:-1] if normalized.endswith("k") else f"{int(normalized) / 1000:g}"
+
+
+def detect_aac_encoders(ffmpeg: str) -> set[str]:
+    """Probe the selected executable, not a different FFmpeg on PATH."""
+    executable = resolve_tool(ffmpeg, "FFmpeg")
+    options = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": 8}
+    if os.name == "nt":
+        options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        result = subprocess.run([executable, "-hide_banner", "-encoders"], **options)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ChapterToolError(f"Could not check AAC encoders in '{executable}': {exc}") from exc
+    if result.returncode != 0:
+        raise ChapterToolError(f"Could not check AAC encoders in '{executable}': {result.stderr.strip() or result.returncode}")
+    names = re.findall(r"^\s*A[A-Z.]{5}\s+(\S+)", result.stdout, re.MULTILINE)
+    return set(names).intersection(AAC_ENCODERS)
+
+
+def validate_aac_encoding(ffmpeg: str, encoder: str, bitrate: str) -> str:
+    if encoder not in AAC_ENCODERS:
+        raise ChapterToolError(f"Unsupported AAC encoder: {encoder}")
+    bitrate = normalize_aac_bitrate(bitrate)
+    if encoder not in detect_aac_encoders(ffmpeg):
+        raise ChapterToolError(
+            f"{AAC_ENCODERS[encoder]} ({encoder}) is not available in the configured FFmpeg. "
+            "Select an available encoder or configure a compatible FFmpeg executable. No substitute encoder will be used."
+        )
+    return bitrate
+
+
+def encoding_description(encoder: str, bitrate: str) -> str:
+    return f"{AAC_ENCODERS.get(encoder, encoder)} ({encoder}) at {bitrate_kbps(bitrate)} kbps"
+
+
+def encoding_args(args: argparse.Namespace, ffmpeg: str) -> list[str]:
+    encoder = getattr(args, "encoder", DEFAULT_AAC_ENCODER)
+    bitrate = validate_aac_encoding(ffmpeg, encoder, args.bitrate)
+    print(f"Audio handling: {encoding_description(encoder, bitrate)}")
+    return ["-c:a", encoder, "-b:a", bitrate]
+
+
+def batch_encoding_description(paths: Sequence[str | Path], encoder: str, bitrate: str) -> str:
+    copies = sum(Path(path).suffix.lower() == ".m4b" for path in paths)
+    encodes = len(paths) - copies
+    parts = []
+    if encodes:
+        parts.append(f"{encodes} to encode: {encoding_description(encoder, bitrate)}")
+    if copies:
+        parts.append(f"{copies} M4B to stream-copy (no re-encoding)")
+    return "; ".join(parts)
+
+
+def review_batch_encoding(args: argparse.Namespace, ffmpeg: str, items: list[dict]) -> None:
+    paths = [item["audio"] for item in items]
+    encoder = getattr(args, "encoder", DEFAULT_AAC_ENCODER)
+    if any(Path(path).suffix.lower() != ".m4b" for path in paths):
+        validate_aac_encoding(ffmpeg, encoder, args.bitrate)
+    print(f"Audio handling: {batch_encoding_description(paths, encoder, args.bitrate)}")
 
 
 def resolve_book_path(value: str, incoming_dir: str | None) -> Path:
@@ -384,6 +462,7 @@ def combine_audio(args: argparse.Namespace) -> None:
     files = scan_audio_files(folder)
     if len(files) < 2:
         raise ChapterToolError("The selected folder must contain at least two supported audio files.")
+    audio_options = encoding_args(args, ffmpeg)
     inferred = infer_folder_metadata(folder)
     title = (args.title or inferred["title"]).strip()
     author = (args.author or inferred["author"]).strip()
@@ -425,7 +504,7 @@ def combine_audio(args: argparse.Namespace) -> None:
         command = [
             ffmpeg, "-hide_banner", "-nostdin", "-n", "-f", "concat", "-safe", "0", "-i", str(concat_path),
             "-f", "ffmetadata", "-i", str(metadata_path), "-map", "0:a:0", "-map_metadata", "1",
-            "-map_chapters", "1", "-vn", "-c:a", "aac", "-b:a", args.bitrate,
+            "-map_chapters", "1", "-vn", *audio_options,
             "-movie_timescale", "1000",
             "-brand", "isom", "-movflags", "+faststart", str(output)
         ]
@@ -517,6 +596,7 @@ def add_chapters(args: argparse.Namespace) -> None:
     duration, source_info = probe_audio(ffprobe, audio)
     chapter_map = resolve_book_path(args.chapter_map, args.incoming_dir)
     chapters = read_chapter_map(chapter_map, duration)
+    audio_options = [] if audio.suffix.lower() == ".m4b" else encoding_args(args, ffmpeg)
 
     if args.output:
         output = Path(args.output).expanduser()
@@ -550,8 +630,7 @@ def add_chapters(args: argparse.Namespace) -> None:
             command.extend(["-c", "copy"])
             print("Audio handling: stream copy (no re-encoding)")
         else:
-            command.extend(["-c:a", "aac", "-b:a", args.bitrate, "-c:v", "copy"])
-            print(f"Audio handling: AAC encoding at {args.bitrate} for M4B output")
+            command.extend([*audio_options, "-c:v", "copy"])
         video_streams = [stream for stream in source_info.get("streams", []) if stream.get("codec_type") == "video"]
         if video_streams and all(stream.get("disposition", {}).get("attached_pic") for stream in video_streams):
             command.extend(["-disposition:v:0", "attached_pic"])
@@ -640,6 +719,7 @@ def batch_run_manifest(args: argparse.Namespace) -> None:
             incoming_dir=None,
             output_dir=None,
             bitrate=args.bitrate,
+            encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER),
             ffmpeg=args.ffmpeg,
             ffprobe=args.ffprobe,
             yes=True,
@@ -736,13 +816,14 @@ def run_periodic_fallback(
         print("No books were ready for periodic-marker creation.")
         return
     print(f"Ready to create {len(prepared)} periodic-marker M4B file(s).")
+    review_batch_encoding(args, ffmpeg, prepared)
     if not args.yes and input("Type CREATE to begin the fallback batch: ").strip() != "CREATE":
         print("Cancelled; no fallback M4B files were created.")
         return
     manifest = Path(tempfile.gettempdir()) / f"audiobook-periodic-fallback-{os.getpid()}-{time.time_ns()}.json"
     try:
         manifest.write_text(json.dumps(prepared, indent=2), encoding="utf-8")
-        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, ffmpeg=ffmpeg, ffprobe=ffprobe)
+        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER), ffmpeg=ffmpeg, ffprobe=ffprobe)
         batch_run_manifest(worker_args)
     except ChapterToolError as exc:
         print(f"Periodic fallback batch ended with errors: {exc}", file=sys.stderr)
@@ -863,6 +944,7 @@ def batch_add_chapters(args: argparse.Namespace) -> None:
             return
         raise ChapterToolError(f"No audiobooks were ready to process; {skipped} skipped.")
     print(f"\nReady to create {len(prepared)} M4B file(s); {skipped} skipped.")
+    review_batch_encoding(args, ffmpeg, prepared)
     for item in prepared:
         print(f"  {item['audio']} -> {item['output']}")
     if not args.yes and input("Type CREATE to begin the batch: ").strip() != "CREATE":
@@ -871,7 +953,7 @@ def batch_add_chapters(args: argparse.Namespace) -> None:
     manifest = Path(tempfile.gettempdir()) / f"audiobook-batch-{os.getpid()}-{time.time_ns()}.json"
     try:
         manifest.write_text(json.dumps(prepared, indent=2), encoding="utf-8")
-        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, ffmpeg=ffmpeg, ffprobe=ffprobe)
+        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER), ffmpeg=ffmpeg, ffprobe=ffprobe)
         try:
             batch_run_manifest(worker_args)
         except ChapterToolError as exc:
@@ -956,7 +1038,8 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--mode", required=True, choices=("internet", "interval", "manual"), help="Chapter source for the batch")
     batch.add_argument("--interval-minutes", type=float, default=15.0, help="Shared navigation-marker interval for --mode interval (default: 15)")
     batch.add_argument("--output-dir", help="Output folder (default: <folder>/Output); relative subfolders are mirrored")
-    batch.add_argument("--bitrate", default="96k", help="AAC bitrate for non-M4B input (default: 96k)")
+    batch.add_argument("--bitrate", default=DEFAULT_AAC_BITRATE, help="AAC bitrate for non-M4B input (default: 96k)")
+    batch.add_argument("--encoder", choices=AAC_ENCODERS, default=DEFAULT_AAC_ENCODER, help="AAC encoder for non-M4B input (default: aac)")
     batch.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable or path")
     batch.add_argument("--ffprobe", default="ffprobe", help="FFprobe executable or path")
     batch.add_argument("--yes", action="store_true", help="Skip the final CREATE confirmation")
@@ -964,7 +1047,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     manifest = subparsers.add_parser("batch-run-manifest", help=argparse.SUPPRESS)
     manifest.add_argument("manifest", help="Internal JSON batch manifest")
-    manifest.add_argument("--bitrate", default="96k")
+    manifest.add_argument("--bitrate", default=DEFAULT_AAC_BITRATE)
+    manifest.add_argument("--encoder", choices=AAC_ENCODERS, default=DEFAULT_AAC_ENCODER)
     manifest.add_argument("--ffmpeg", default="ffmpeg")
     manifest.add_argument("--ffprobe", default="ffprobe")
     manifest.set_defaults(func=batch_run_manifest)
@@ -976,7 +1060,8 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--output", help="Output M4B (overrides --output-dir; default is beside input)")
     add.add_argument("--incoming-dir", help="Base folder for relative audio, chapter-map, and notes paths")
     add.add_argument("--output-dir", help="Default folder for the completed M4B (overridden by --output)")
-    add.add_argument("--bitrate", default="96k", help="AAC bitrate for non-M4B input (default: 96k)")
+    add.add_argument("--bitrate", default=DEFAULT_AAC_BITRATE, help="AAC bitrate for non-M4B input (default: 96k)")
+    add.add_argument("--encoder", choices=AAC_ENCODERS, default=DEFAULT_AAC_ENCODER, help="AAC encoder for non-M4B input (default: aac)")
     add.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable or path (default: ffmpeg on PATH)")
     add.add_argument("--ffprobe", default="ffprobe", help="FFprobe executable or path (default: ffprobe on PATH)")
     add.add_argument("--yes", action="store_true", help="Skip the final CREATE confirmation")
@@ -988,7 +1073,8 @@ def build_parser() -> argparse.ArgumentParser:
     combine.add_argument("--author", help="Author (default: inferred from parent folder)")
     combine.add_argument("--year", help="Publication year (default: inferred from folder name)")
     combine.add_argument("--output", help="Output M4B (default: parent folder, named from year and title)")
-    combine.add_argument("--bitrate", default="96k", help="AAC bitrate (default: 96k)")
+    combine.add_argument("--bitrate", default=DEFAULT_AAC_BITRATE, help="AAC bitrate (default: 96k)")
+    combine.add_argument("--encoder", choices=AAC_ENCODERS, default=DEFAULT_AAC_ENCODER, help="AAC encoder (default: aac)")
     combine.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable or path")
     combine.add_argument("--ffprobe", default="ffprobe", help="FFprobe executable or path")
     combine.add_argument("--yes", action="store_true", help="Skip the final COMBINE confirmation")

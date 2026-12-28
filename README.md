@@ -24,7 +24,9 @@ The portable Windows app provides four guided workflows:
 
 - **Extract subtitles** - Select embedded text subtitle tracks from a video and export individual SRT files.
 
-The app includes preferences for incoming and output folders, Subtitle Extractions, FFmpeg and FFprobe locations, and processing display options. The combine, chapter and subtitle workflows leave their source media unchanged. Existing output files are not overwritten.
+The app includes preferences for incoming and output folders, Subtitle Extractions, FFmpeg and FFprobe locations, audio encoding, and processing display options. The combine, chapter and subtitle workflows leave their source media unchanged. Existing output files are not overwritten.
+
+Under **File > Preferences > Audio Encoding**, choose native AAC or Fraunhofer FDK AAC (if the configured FFmpeg supports it), and set a default target bitrate from the presets or enter a custom 8–512 kbps value. Native AAC at 96 kbps remains the default. The final review shows the settings used for re-encoding; existing M4B chapter and metadata edits still stream-copy audio without changing its bitrate.
 
 Download the portable app from [GitHub Releases](https://github.com/ebaleytherogue/Audio-Book-Combiner-and-Metadata-Fixer/releases). For installation and workflow instructions, see [README-Windows.md](README-Windows.md). To build the app from source, see [BUILD-WINDOWS.md](BUILD-WINDOWS.md).
 
@@ -81,6 +83,16 @@ For full setup instructions, options, and examples, see:
 
 Run `python audiobook_chapters.py --help` for the available commands. For help on a specific command, add `--help` after its name, such as `python audiobook_chapters.py batch-add-chapters --help`.
 
+### Choose an AAC encoder and bitrate
+
+The `combine`, `add-chapters`, and `batch-add-chapters` commands accept `--encoder aac` or `--encoder libfdk_aac` and `--bitrate 128k` (default `96k`). For example:
+
+```text
+python audiobook_chapters.py combine "Book Audio" --author "Author Name" --encoder libfdk_aac --bitrate 128k
+```
+
+Run `ffmpeg -hide_banner -encoders` to check the installed build. FDK AAC requires an FFmpeg build compiled with `libfdk_aac`; it is optional and is not distributed with this application. See [FFmpeg's encoder documentation](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac). Use `--ffmpeg` to select a compatible executable and `--ffprobe` to select its probe executable. Unavailable encoders and invalid bitrate values are rejected before audio encoding; no alternate encoder is silently substituted. Actual AAC bitrate and supported rate/channel combinations depend on the encoder and input. These settings do not affect stream-copy M4B operations or subtitle extraction.
+
 ## Windows batch tools
 
 The repository also includes two Windows batch tools:
@@ -89,6 +101,7 @@ The repository also includes two Windows batch tools:
 - `M4B_Metadata_Fixer_v2.bat` corrects tags on an existing M4B while preserving its audio and chapters and creating a backup.
 
 See [Audiobook_Tools_User_Guide.md](Audiobook_Tools_User_Guide.md) for their setup, instructions, and limitations.
+The legacy BAT combiner retains its original native AAC/96 kbps behavior; use the Windows app or Python CLI to choose a different encoder or bitrate.
 
 ## Supported audio and safeguards
 

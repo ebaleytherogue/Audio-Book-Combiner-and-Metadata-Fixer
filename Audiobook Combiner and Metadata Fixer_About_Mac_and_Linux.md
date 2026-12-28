@@ -4,6 +4,8 @@ The two `.bat` launchers depend on Windows Command Prompt and embedded PowerShel
 
 See [README.md](README.md) for the cross-platform chapter tool's complete command-line guide. The examples below remain manual FFmpeg alternatives for combining files or fixing metadata.
 
+The Python CLI supports `--encoder aac` (default) or `--encoder libfdk_aac` and `--bitrate 128k` for combining and creating chapters from source audio. The default target is 96 kbps; custom targets span 8–512 kbps. FDK AAC requires a compatible FFmpeg build; check `ffmpeg -hide_banner -encoders | grep aac`. If necessary, select that build with `--ffmpeg /path/to/ffmpeg`. No alternate encoder is silently substituted. Existing M4B audio remains stream-copied during chapter and metadata edits. See [FFmpeg's FDK AAC documentation](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac) for build requirements. The manual examples below use native AAC at 128 kbps; adjust their `-c:a` and `-b:a` options if desired.
+
 ## macOS · Terminal
 
 With Homebrew installed:

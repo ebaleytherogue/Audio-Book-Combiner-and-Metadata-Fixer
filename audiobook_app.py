@@ -48,6 +48,8 @@ def load_preferences() -> dict:
         "subtitle_extractions_dir": "",
         "ffmpeg": "ffmpeg",
         "ffprobe": "ffprobe",
+        "aac_encoder": chapter_cli.DEFAULT_AAC_ENCODER,
+        "aac_bitrate": chapter_cli.DEFAULT_AAC_BITRATE,
     }
 
 
@@ -203,23 +205,134 @@ class AudioBookApp(tk.Tk):
                 ttk.Button(frame, text="Browse…", command=lambda var=variable: self._choose_executable(var)).grid(row=row, column=2, padx=(8, 0), pady=7)
         frame.columnconfigure(1, weight=1)
 
+        encoding = ttk.LabelFrame(frame, text="Audio Encoding", padding=10)
+        encoding.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        encoder_var = tk.StringVar(value=self.preferences.get("aac_encoder", chapter_cli.DEFAULT_AAC_ENCODER))
+        saved_bitrate = self.preferences.get("aac_bitrate", chapter_cli.DEFAULT_AAC_BITRATE)
+        try:
+            saved_kbps = chapter_cli.bitrate_kbps(saved_bitrate)
+        except chapter_cli.ChapterToolError:
+            saved_kbps = str(saved_bitrate)
+        bitrate_var = tk.StringVar(value=saved_kbps)
+        ttk.Radiobutton(encoding, text="FFmpeg Native AAC (default)", value="aac", variable=encoder_var).grid(row=0, column=0, sticky="w")
+        fdk_radio = ttk.Radiobutton(encoding, text="Fraunhofer FDK AAC (requires compatible FFmpeg)", value="libfdk_aac", variable=encoder_var, state="disabled")
+        fdk_radio.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        status = tk.StringVar(value="Checking configured FFmpeg for AAC encoders...")
+        ttk.Label(encoding, textvariable=status, wraplength=610).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 6))
+        ttk.Label(encoding, text="Default audio bitrate (kbps):").grid(row=3, column=0, sticky="w", pady=4)
+        ttk.Combobox(encoding, textvariable=bitrate_var, values=chapter_cli.AAC_BITRATE_PRESETS, width=12).grid(row=3, column=1, sticky="w", pady=4)
+        ttk.Label(encoding, text="Choose a preset or enter a custom rate (8–512 kbps). Applies only to re-encoding.", wraplength=710).grid(row=4, column=0, columnspan=3, sticky="w")
+        estimate = tk.StringVar()
+        ttk.Label(encoding, textvariable=estimate, wraplength=710).grid(row=5, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+        def update_encoding_estimate(*_args) -> None:
+            try:
+                bitrate = chapter_cli.normalize_aac_bitrate(bitrate_var.get().strip() + "k")
+                size_mb = float(chapter_cli.bitrate_kbps(bitrate)) * 4.5
+                estimate.set(f"-c:a {encoder_var.get()} -b:a {bitrate}   |   10-hour audiobook: approximately {size_mb:,.0f} MB")
+            except chapter_cli.ChapterToolError:
+                estimate.set("Enter a valid bitrate to preview the encoding settings.")
+
+        encoder_var.trace_add("write", update_encoding_estimate)
+        bitrate_var.trace_add("write", update_encoding_estimate)
+        update_encoding_estimate()
+
+        def restore_encoding_defaults() -> None:
+            encoder_var.set(chapter_cli.DEFAULT_AAC_ENCODER)
+            bitrate_var.set(chapter_cli.bitrate_kbps(chapter_cli.DEFAULT_AAC_BITRATE))
+
+        ttk.Button(encoding, text="Restore Defaults", command=restore_encoding_defaults).grid(row=3, column=2, sticky="e", padx=(8, 0))
+        encoding.columnconfigure(1, weight=1)
+        encoder_results = queue.Queue()
+        probe_generation = 0
+        scheduled_probe = None
+        poll_job = None
+
+        def start_encoder_probe() -> None:
+            nonlocal probe_generation, scheduled_probe
+            scheduled_probe = None
+            probe_generation += 1
+            generation = probe_generation
+            executable = values["FFmpeg executable"].get().strip() or "ffmpeg"
+            status.set("Checking configured FFmpeg for AAC encoders...")
+            fdk_radio.configure(state="disabled")
+
+            def worker() -> None:
+                try:
+                    available = chapter_cli.detect_aac_encoders(executable)
+                    encoder_results.put((generation, available, None))
+                except chapter_cli.ChapterToolError as exc:
+                    encoder_results.put((generation, set(), str(exc)))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def poll_encoder_probe() -> None:
+            nonlocal poll_job
+            while True:
+                try:
+                    generation, available, error = encoder_results.get_nowait()
+                except queue.Empty:
+                    break
+                if generation != probe_generation:
+                    continue
+                fdk_radio.configure(state="normal" if "libfdk_aac" in available else "disabled")
+                if error:
+                    status.set("AAC encoders could not be checked. Verify the FFmpeg executable path.")
+                else:
+                    native = "available" if "aac" in available else "unavailable"
+                    fdk = "available" if "libfdk_aac" in available else "unavailable — configure an FFmpeg build with FDK AAC support"
+                    status.set(f"Native AAC: {native}. FDK AAC: {fdk}.")
+            poll_job = dialog.after(100, poll_encoder_probe)
+
+        def schedule_encoder_probe(*_args) -> None:
+            nonlocal scheduled_probe, probe_generation
+            probe_generation += 1  # Ignore results for the preceding executable.
+            fdk_radio.configure(state="disabled")
+            status.set("Checking configured FFmpeg for AAC encoders...")
+            if scheduled_probe is not None:
+                dialog.after_cancel(scheduled_probe)
+            scheduled_probe = dialog.after(350, start_encoder_probe)
+
+        ttk.Button(encoding, text="Check encoders", command=schedule_encoder_probe).grid(row=2, column=2, sticky="e", padx=(8, 0))
+        values["FFmpeg executable"].trace_add("write", schedule_encoder_probe)
+        schedule_encoder_probe()
+        poll_job = dialog.after(100, poll_encoder_probe)
+
+        def cancel_encoder_probes(event) -> None:
+            if event.widget == dialog:
+                for job in (scheduled_probe, poll_job):
+                    if job is not None:
+                        dialog.after_cancel(job)
+
+        dialog.bind("<Destroy>", cancel_encoder_probes, add="+")
+
         remember_location = tk.BooleanVar(value=self.preferences.get("remember_window_location", True))
-        ttk.Checkbutton(frame, text="Remember window location between sessions", variable=remember_location).grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ttk.Checkbutton(frame, text="Remember window location between sessions", variable=remember_location).grid(row=6, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         show_ffmpeg_console = tk.BooleanVar(value=self.preferences.get("show_ffmpeg_console", True))
-        ttk.Checkbutton(frame, text="Display FFmpeg console window during processing", variable=show_ffmpeg_console).grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Checkbutton(frame, text="Display FFmpeg console window during processing", variable=show_ffmpeg_console).grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         editor_status = "Open with chooser already used" if self.preferences.get("markdown_open_with_completed") else "Open with chooser appears the first time notes are opened"
-        ttk.Label(frame, text="Markdown file editor: " + editor_status, wraplength=500).grid(row=7, column=0, columnspan=2, sticky="w", pady=(12, 0))
-        ttk.Button(frame, text="Forget default file editor", command=self.forget_markdown_editor).grid(row=7, column=2, sticky="e", pady=(12, 0))
-        ttk.Label(frame, text="Windows' Always choice may set the system-wide .md default. Forget resets this app's chooser state; it does not change Windows' file association.", wraplength=720).grid(row=8, column=0, columnspan=3, sticky="w", pady=(5, 0))
+        ttk.Label(frame, text="Markdown file editor: " + editor_status, wraplength=500).grid(row=8, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        ttk.Button(frame, text="Forget default file editor", command=self.forget_markdown_editor).grid(row=8, column=2, sticky="e", pady=(12, 0))
+        ttk.Label(frame, text="Windows' Always choice may set the system-wide .md default. Forget resets this app's chooser state; it does not change Windows' file association.", wraplength=720).grid(row=9, column=0, columnspan=3, sticky="w", pady=(5, 0))
 
         actions = ttk.Frame(frame)
-        actions.grid(row=9, column=0, columnspan=3, sticky="e", pady=(18, 0))
+        actions.grid(row=10, column=0, columnspan=3, sticky="e", pady=(18, 0))
         ttk.Button(actions, text="Cancel", command=dialog.destroy).pack(side="right", padx=(8, 0))
 
         def save() -> None:
             updated = dict(self.preferences)
+            try:
+                encoder = encoder_var.get()
+                bitrate = chapter_cli.normalize_aac_bitrate(bitrate_var.get().strip() + "k")
+                if encoder not in chapter_cli.AAC_ENCODERS:
+                    raise chapter_cli.ChapterToolError("Select an AAC encoder.")
+                if encoder == "libfdk_aac":
+                    chapter_cli.validate_aac_encoding(values["FFmpeg executable"].get().strip() or "ffmpeg", encoder, bitrate)
+            except chapter_cli.ChapterToolError as exc:
+                messagebox.showerror("Audio Encoding", str(exc), parent=dialog)
+                return
             subtitle_dir = values["Subtitle Extractions"].get().strip()
             if subtitle_dir:
                 subtitle_dir = str(Path(subtitle_dir).expanduser().resolve())
@@ -234,6 +347,8 @@ class AudioBookApp(tk.Tk):
                 "subtitle_extractions_dir": subtitle_dir,
                 "ffmpeg": values["FFmpeg executable"].get().strip() or "ffmpeg",
                 "ffprobe": values["FFprobe executable"].get().strip() or "ffprobe",
+                "aac_encoder": encoder,
+                "aac_bitrate": bitrate,
                 "remember_window_location": remember_location.get(),
                 "show_ffmpeg_console": show_ffmpeg_console.get(),
             })
@@ -246,8 +361,31 @@ class AudioBookApp(tk.Tk):
             dialog.destroy()
 
         ttk.Button(actions, text="Save", command=save).pack(side="right")
-        dialog.geometry("860x510")
+        dialog.update_idletasks()
+        dialog.geometry(f"{max(860, frame.winfo_reqwidth())}x{frame.winfo_reqheight() + 35}")
         return dialog
+
+    def _encoding_settings(self) -> tuple[str, str]:
+        return (self.preferences.get("aac_encoder", chapter_cli.DEFAULT_AAC_ENCODER),
+                self.preferences.get("aac_bitrate", chapter_cli.DEFAULT_AAC_BITRATE))
+
+    def _encoding_summary(self) -> str:
+        try:
+            return chapter_cli.encoding_description(*self._encoding_settings())
+        except chapter_cli.ChapterToolError:
+            return "Invalid audio encoding preference; review File > Preferences."
+
+    def _review_encoding(self, paths: list[str | Path], parent, *, combine: bool = False) -> tuple[str, list[str]] | None:
+        encoder, bitrate = self._encoding_settings()
+        if not combine and all(Path(path).suffix.lower() == ".m4b" for path in paths):
+            return "Stream copy; no re-encoding", []
+        try:
+            bitrate = chapter_cli.validate_aac_encoding(self.preferences.get("ffmpeg", "ffmpeg"), encoder, bitrate)
+            summary = chapter_cli.encoding_description(encoder, bitrate) if combine else chapter_cli.batch_encoding_description(paths, encoder, bitrate)
+            return summary, ["--encoder", encoder, "--bitrate", bitrate]
+        except chapter_cli.ChapterToolError as exc:
+            messagebox.showerror("Audio Encoding", f"{exc}\n\nReview File > Preferences.", parent=parent)
+            return None
 
     def _restore_window_location(self) -> None:
         self.update_idletasks()
@@ -1006,9 +1144,13 @@ class AudioBookApp(tk.Tk):
                 parent=self.batch_dialog,
             ):
                 return
+        encoding = self._review_encoding([job["audio"] for job in ready], self.batch_dialog)
+        if encoding is None:
+            return
+        encoding_summary, encoding_flags = encoding
         if not messagebox.askyesno(
             "Create chaptered audiobooks",
-            f"Create and verify {len(ready)} new M4B file(s) under:\n\n{self.batch_output_root}\n\nOriginal files will remain unchanged. Existing outputs are skipped.",
+            f"Create and verify {len(ready)} new M4B file(s) under:\n\n{self.batch_output_root}\n\nAudio handling: {encoding_summary}\n\nOriginal files will remain unchanged. Existing outputs are skipped.",
             parent=self.batch_dialog,
         ):
             return
@@ -1022,6 +1164,7 @@ class AudioBookApp(tk.Tk):
             "batch-run-manifest", str(manifest),
             "--ffmpeg", self.preferences.get("ffmpeg", "ffmpeg"),
             "--ffprobe", self.preferences.get("ffprobe", "ffprobe"),
+            *encoding_flags,
         ])
         self.batch_run_items = ready
         self._show_progress(command, self.batch_output_root, manifest, on_complete=self._batch_processing_finished)
@@ -1148,9 +1291,13 @@ class AudioBookApp(tk.Tk):
         if not ready:
             messagebox.showinfo("Periodic-marker fallback", "No selected books are ready for periodic-marker creation." + ("\n\n" + "\n".join(errors[:8]) if errors else ""), parent=self.periodic_fallback_dialog)
             return
+        encoding = self._review_encoding([job["audio"] for job in ready], self.periodic_fallback_dialog)
+        if encoding is None:
+            return
+        encoding_summary, encoding_flags = encoding
         if not messagebox.askyesno(
             "Create periodic-marker audiobooks",
-            f"Create {len(ready)} new M4B file(s) with a marker every {interval:g} minute(s)?\n\nOutput folder: {self.batch_output_root}\nOriginal audio files will remain unchanged.",
+            f"Create {len(ready)} new M4B file(s) with a marker every {interval:g} minute(s)?\n\nOutput folder: {self.batch_output_root}\n\nAudio handling: {encoding_summary}\n\nOriginal audio files will remain unchanged.",
             parent=self.periodic_fallback_dialog,
         ):
             return
@@ -1165,6 +1312,7 @@ class AudioBookApp(tk.Tk):
             "batch-run-manifest", str(manifest),
             "--ffmpeg", self.preferences.get("ffmpeg", "ffmpeg"),
             "--ffprobe", self.preferences.get("ffprobe", "ffprobe"),
+            *encoding_flags,
         ])
         self.periodic_fallback_dialog.destroy()
         self._show_progress(command, self.batch_output_root, manifest, on_complete=self._periodic_fallback_finished)
@@ -1811,7 +1959,7 @@ class AudioBookApp(tk.Tk):
             ("Duration", chapter_cli.format_time(round(self.book["duration"] * 1000))),
             ("Chapter markers", str(len(self.chapters))),
             ("Output", str(output)),
-            ("Audio handling", "Stream copy; no re-encoding" if is_m4b else "AAC encoding at 96 kbps by default"),
+            ("Audio handling", "Stream copy; no re-encoding" if is_m4b else self._encoding_summary()),
             ("Research notes", str(self.notes_path) if self.notes_path else "None"),
         ]
         for row, (label, value) in enumerate(items):
@@ -1846,7 +1994,11 @@ class AudioBookApp(tk.Tk):
         if output.exists():
             messagebox.showerror("Output exists", "Choose a new output filename. The app will not overwrite an existing file.", parent=self)
             return
-        if not messagebox.askyesno("Create chaptered M4B", f"Create this new file?\n\n{output}\n\nThe source audiobook will remain unchanged.", parent=self):
+        encoding = self._review_encoding([self.book["audio"]], self)
+        if encoding is None:
+            return
+        encoding_summary, encoding_flags = encoding
+        if not messagebox.askyesno("Create chaptered M4B", f"Create this new file?\n\n{output}\n\nAudio handling: {encoding_summary}\n\nThe source audiobook will remain unchanged.", parent=self):
             return
         try:
             temp_map = Path(tempfile.gettempdir()) / f"audiobook-map-{os.getpid()}-{time.time_ns()}.csv"
@@ -1862,7 +2014,7 @@ class AudioBookApp(tk.Tk):
         command = self._worker_command([
             "add-chapters", str(self.book["audio"]), "--chapter-map", str(temp_map),
             "--output", str(output), "--ffmpeg", self.preferences.get("ffmpeg", "ffmpeg"),
-            "--ffprobe", self.preferences.get("ffprobe", "ffprobe"), "--yes"
+            "--ffprobe", self.preferences.get("ffprobe", "ffprobe"), *encoding_flags, "--yes"
         ])
         if self.notes_path:
             command.extend(["--notes", str(self.notes_path)])
@@ -2037,6 +2189,7 @@ class AudioBookApp(tk.Tk):
         ttk.Label(output_row, text="Output M4B", width=12).pack(side="left")
         ttk.Entry(output_row, textvariable=output_var).pack(side="left", fill="x", expand=True)
         ttk.Button(output_row, text="Browse…", command=lambda: self._choose_output_for(output_var, default_name)).pack(side="left", padx=(8, 0))
+        ttk.Label(frame, text=f"Audio handling: {self._encoding_summary()}", wraplength=780).pack(anchor="w", pady=(8, 0))
         footer = ttk.Frame(frame)
         footer.pack(fill="x", pady=(16, 0))
         ttk.Button(footer, text="Cancel", command=dialog.destroy).pack(side="left")
@@ -2050,10 +2203,14 @@ class AudioBookApp(tk.Tk):
             if output.exists():
                 messagebox.showwarning("Output exists", "Choose a new output filename. Existing files are never overwritten.", parent=dialog)
                 return
-            if not messagebox.askyesno("Combine audiobook", f"Combine {len(files)} files into:\n\n{output}\n\nThe source files will remain unchanged.", parent=dialog):
+            encoding = self._review_encoding(files, dialog, combine=True)
+            if encoding is None:
+                return
+            encoding_summary, encoding_flags = encoding
+            if not messagebox.askyesno("Combine audiobook", f"Combine {len(files)} files into:\n\n{output}\n\nAudio handling: {encoding_summary}\n\nThe source files will remain unchanged.", parent=dialog):
                 return
             command = ["combine", str(folder), "--title", title, "--author", author, "--output", str(output),
-                       "--ffmpeg", self.preferences.get("ffmpeg", "ffmpeg"), "--ffprobe", self.preferences.get("ffprobe", "ffprobe"), "--yes"]
+                       "--ffmpeg", self.preferences.get("ffmpeg", "ffmpeg"), "--ffprobe", self.preferences.get("ffprobe", "ffprobe"), *encoding_flags, "--yes"]
             if year:
                 command.extend(["--year", year])
             dialog.destroy()

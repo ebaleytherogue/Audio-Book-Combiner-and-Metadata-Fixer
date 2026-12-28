@@ -9,6 +9,13 @@ This file records user-facing changes to the Audiobook Combiner and Metadata Fix
 - Standardized the application title, Windows executable, distribution folder, archive filename, documentation and local build paths to use **Audiobook Combiner and Metadata Fixer**.
 - Retained the existing GitHub repository URL, user preferences location and compatibility with legacy media folder names.
 
+### Configurable AAC Encoder and Bitrate
+
+- Added **Audio Encoding** to Windows Preferences with native AAC (default) and optional Fraunhofer FDK AAC, bitrate presets, a custom target of 8–512 kbps, a file-size estimate, and Restore Defaults (native AAC, 96 kbps).
+- Detects encoder availability from the configured FFmpeg executable and disables FDK AAC when unavailable. Validates encoding selections before processing, with no silent substitution.
+- Shows the chosen encoder and bitrate on combine, single-file chapter, batch and periodic-fallback reviews. M4B chapter and metadata editing remain stream-copy operations, and subtitle extraction is unchanged.
+- Added `--encoder aac|libfdk_aac` to the cross-platform CLI's combine and chapter creation commands; the existing `--bitrate` option is retained. Updated documentation and added regression tests.
+
 ## v1.1.0 - 2026-12-27
 
 ### Extract Embedded Video Subtitles

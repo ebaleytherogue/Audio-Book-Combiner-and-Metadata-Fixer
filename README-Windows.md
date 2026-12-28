@@ -22,6 +22,7 @@ Choose **File > Preferences** to set:
 - **Output books**: the default destination for chaptered M4B files.
 - **Subtitle Extractions**: the independent destination folder for extracted SRT files. Browse to an existing writable folder; it is remembered between sessions.
 - **FFmpeg executable** and **FFprobe executable**: command names on `PATH` or full paths to the programs.
+- **Audio Encoding**: select FFmpeg Native AAC (`aac`, default) or Fraunhofer FDK AAC (`libfdk_aac`, when available). Choose a bitrate preset or enter a custom target bitrate of 8–512 kbps; the default is 96 kbps. The preview shows the encoder arguments and approximate size of a 10-hour audiobook. **Restore Defaults** resets only the encoding settings.
 - **Display FFmpeg console window during processing**: show or hide FFmpeg's own output window during desktop workflows. Enabled by default; the app's progress window remains available either way.
 - **Remember window location between sessions**: restores the main window's last screen position when it remains on a connected display. If the saved position is off-screen, the app opens centered.
 
@@ -41,9 +42,21 @@ The Internet option sends detected title, author, narrator, runtime, language, a
 
 Manual CSV maps use UTF-8 with `start,title` columns. Folder mode creates or opens a separate CSV for each book. Review the chapter list and output summary before creating the M4B.
 
-Review the chapter list and output summary before creating the M4B. M4B input is stream-copied. Other supported audio input is encoded to AAC at 96 kbps by default. The app verifies that the output has audio and the expected chapter titles and boundaries; test the result in your playback apps before replacing a library copy.
+Review the chapter list and output summary before creating the M4B. M4B input is stream-copied. Other supported audio input uses the configured AAC encoder and bitrate (native AAC at 96 kbps by default). The app verifies that the output has audio and the expected chapter titles and boundaries; test the result in your playback apps before replacing a library copy.
 
 The source file is not modified. Existing output files are not overwritten.
+
+## Audio encoder availability
+
+Preferences automatically checks the configured FFmpeg executable when opened and when its path changes. **Check encoders** refreshes the status. FDK AAC is disabled if not detected; if your saved encoder becomes unavailable later, an encoding workflow will stop and ask you to choose a compatible encoder or FFmpeg executable. It will not silently switch encoders. M4B stream-copy operations remain available independently of AAC encoder availability.
+
+To check an FFmpeg installation in PowerShell:
+
+```powershell
+ffmpeg -hide_banner -encoders | Select-String 'aac'
+```
+
+If `libfdk_aac` is missing, configure a compatible FFmpeg build using the executable field in Preferences. FFmpeg's [FDK AAC documentation](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac) describes the build requirements. The application does not install or distribute a specialized FDK-enabled FFmpeg binary. Combine, single-file chapter creation, batch chapter creation and periodic fallback show the intended audio handling before processing.
 
 ## Extract subtitles
 
@@ -67,6 +80,8 @@ python .\audiobook_chapters.py batch-add-chapters "D:\Audiobooks\Incoming" --mod
 ```
 
 For `batch-add-chapters`, choose `--mode internet`, `--mode interval`, or `--mode manual`. The command-line Internet flow reviews each matching recording before using its chapter times. Manual mode expects a `<book>.chapters.csv` beside each audio file. Folder structures are mirrored in the output folder.
+
+The `combine`, `add-chapters`, and `batch-add-chapters` commands also accept `--encoder libfdk_aac --bitrate 128k` (or `--encoder aac`, the default). CLI options are independent of the GUI's saved preferences. Existing M4B chapter and metadata edits do not re-encode; bitrate is a target and actual results depend on the source and encoder.
 
 See [README.md](README.md) for the complete command-line guide and [Audiobook_Tools_User_Guide.md](Audiobook_Tools_User_Guide.md) for the existing Windows tool instructions.
 
