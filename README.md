@@ -7,7 +7,7 @@ This project provides tools for combining audiobook tracks, correcting M4B metad
 ## Development Roadmap
 
 View planned features, upcoming releases and development progress
-on the [Project Roadmap](https://github.com/users/ebaleytherogue/projects/1).
+on the [Project Roadmap](https://github.com/users/ebaleytherogue/projects/1/views/2).
 
 ## Choose a tool
 
