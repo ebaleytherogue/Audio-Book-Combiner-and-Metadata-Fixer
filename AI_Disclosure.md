@@ -1,5 +1,9 @@
 # AI Disclosure
 
+> **AI-Assisted Development vs. AI-Powered Operation**
+>
+> Although artificial intelligence has been used to assist in the development of this project, the application itself does not utilize artificial intelligence or large language models during operation. Its functionality relies on conventional Python programming, FFmpeg, FFprobe, and optional online audiobook catalog lookups. Users are not required to have an AI subscription, API key, or locally installed AI model.
+
 I believe in being transparent about how this project is developed.
 
 The Audiobook Combiner and Metadata Fixer began as a personal project. I
