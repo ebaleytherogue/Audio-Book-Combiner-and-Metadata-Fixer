@@ -20,6 +20,9 @@ env/
 # Personal roadmap for future Mac and Linux GUI work
 /Roadmap_for_Mac_and_Linux.md
 
+# Build the roadmap file for the GitHub repo
+/Setup-Audiobook-Roadmap.ps1
+
 # Temporary files and processing logs
 *.tmp
 *.log

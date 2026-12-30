@@ -4,6 +4,11 @@
 
 This project provides tools for combining audiobook tracks, correcting M4B metadata, adding chapter markers, and extracting embedded video subtitles. It includes a portable Windows desktop app, a cross-platform Python command-line tool, and two Windows batch tools.
 
+## Development Roadmap
+
+View planned features, upcoming releases and development progress
+on the [Project Roadmap](https://github.com/users/ebaleytherogue/projects/1).
+
 ## Choose a tool
 
 | What you want to do | Tool |
