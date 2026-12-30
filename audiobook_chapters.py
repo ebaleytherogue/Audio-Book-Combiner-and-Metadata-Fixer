@@ -33,7 +33,9 @@ SUPPORTED_AUDIO_SUFFIXES = {
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "Chapter_Research_Notes.template.md"
 AAC_ENCODERS = {"aac": "FFmpeg Native AAC", "libfdk_aac": "Fraunhofer FDK AAC"}
 DEFAULT_AAC_ENCODER = "aac"
-DEFAULT_AAC_BITRATE = "96k"
+DEFAULT_AAC_BITRATE = "96k"  # remembered fixed/maximum value
+BITRATE_MODES = {"match": "Match source bitrate", "fixed": "Fixed bitrate", "maximum": "Maximum bitrate"}
+DEFAULT_BITRATE_MODE = "match"
 AAC_BITRATE_PRESETS = (32, 48, 64, 80, 96, 128, 160, 192, 256, 320)
 
 
@@ -127,30 +129,119 @@ def encoding_description(encoder: str, bitrate: str) -> str:
     return f"{AAC_ENCODERS.get(encoder, encoder)} ({encoder}) at {bitrate_kbps(bitrate)} kbps"
 
 
-def encoding_args(args: argparse.Namespace, ffmpeg: str) -> list[str]:
+def bitrate_bits(value: str) -> int:
+    normalized = normalize_aac_bitrate(value)
+    return int(normalized[:-1]) * 1000 if normalized.endswith("k") else int(normalized)
+
+
+def effective_bitrate_mode(args: argparse.Namespace) -> str:
+    # Preserve the meaning of existing CLI commands using --bitrate alone.
+    return getattr(args, "bitrate_mode", None) or ("fixed" if getattr(args, "bitrate", None) else DEFAULT_BITRATE_MODE)
+
+
+def effective_bitrate_value(args: argparse.Namespace) -> str:
+    return getattr(args, "bitrate", None) or DEFAULT_AAC_BITRATE
+
+
+def source_audio_rates(info: dict) -> list[int | None]:
+    """Audio stream bitrates only; don't confuse container overhead with audio."""
+    streams = [stream for stream in info.get("streams", []) if stream.get("codec_type") == "audio"]
+    rates = []
+    for stream in streams:
+        try:
+            rate = int(stream.get("bit_rate", 0))
+            rates.append(rate if rate > 0 else None)
+        except (ValueError, TypeError):
+            rates.append(None)
+    return rates or [None]
+
+
+def rate_label(rate: int | None) -> str:
+    return f"{rate / 1000:,.3f}".rstrip("0").rstrip(".") + " kbps" if rate is not None else "Unknown"
+
+
+def size_label(size: float) -> str:
+    return f"{size / 1_000_000:,.1f} MB"
+
+
+@dataclass(frozen=True)
+class EncodingPlan:
+    source_rates: tuple[int | None, ...]
+    target_rates: tuple[int, ...]
+    estimated_bytes: float
+    copy: bool = False
+    note: str = ""
+
+    @property
+    def source_label(self) -> str:
+        return " / ".join(rate_label(rate) for rate in self.source_rates)
+
+    @property
+    def target_label(self) -> str:
+        return "Unchanged (stream copy)" if self.copy else " / ".join(rate_label(rate) for rate in self.target_rates)
+
+    def description(self) -> str:
+        return f"Source: {self.source_label}; target: {self.target_label}; estimated output: {size_label(self.estimated_bytes)}" + (f" ({self.note})" if self.note else "")
+
+
+def plan_encoding(sources: Sequence[tuple[Path, float, dict]], mode: str, bitrate: str, *, combine: bool = False) -> EncodingPlan:
+    if not sources:
+        raise ChapterToolError("No audio sources selected.")
+    duration = sum(d for _, d, _ in sources)
+    if not combine and sources[0][0].suffix.lower() == ".m4b":
+        path, _, info = sources[0]
+        return EncodingPlan(tuple(source_audio_rates(info)), (), path.stat().st_size, True, "container and chapter size may change")
+    if mode not in BITRATE_MODES:
+        raise ChapterToolError("Choose a valid bitrate mode.")
+    limit = bitrate_bits(bitrate) if mode != "match" else None
+    if combine:
+        # The combiner maps only the first audio stream; weight each track by duration.
+        rates = [(source_audio_rates(info)[0], d) for _, d, info in sources]
+        source_rates = (round(sum(rate * d for rate, d in rates) / duration) if all(rate is not None for rate, _ in rates) else None,)
+    else:
+        source_rates = tuple(source_audio_rates(sources[0][2]))
+    targets = []
+    notes = []
+    for source_rate in source_rates:
+        if mode == "fixed":
+            target = limit
+        elif source_rate is None:
+            raise ChapterToolError("FFprobe did not report an audio stream bitrate. Choose Fixed bitrate instead.")
+        elif mode == "maximum":
+            target = min(source_rate, limit)
+            if target < 8000:
+                raise ChapterToolError("Source bitrate is below the supported 8 kbps minimum. Choose Fixed bitrate instead.")
+        else:
+            target = max(8000, min(source_rate, 512000))
+            if target != source_rate:
+                notes.append("source outside supported 8–512 kbps range; target limited")
+        targets.append(target)
+    if combine and len(sources) > 1:
+        notes.append("duration-weighted source average")
+    return EncodingPlan(source_rates, tuple(targets), duration * sum(targets) / 8, note="; ".join(dict.fromkeys(notes)))
+
+
+def encoding_args(args: argparse.Namespace, ffmpeg: str, plan: EncodingPlan) -> list[str]:
     encoder = getattr(args, "encoder", DEFAULT_AAC_ENCODER)
-    bitrate = validate_aac_encoding(ffmpeg, encoder, args.bitrate)
-    print(f"Audio handling: {encoding_description(encoder, bitrate)}")
-    return ["-c:a", encoder, "-b:a", bitrate]
-
-
-def batch_encoding_description(paths: Sequence[str | Path], encoder: str, bitrate: str) -> str:
-    copies = sum(Path(path).suffix.lower() == ".m4b" for path in paths)
-    encodes = len(paths) - copies
-    parts = []
-    if encodes:
-        parts.append(f"{encodes} to encode: {encoding_description(encoder, bitrate)}")
-    if copies:
-        parts.append(f"{copies} M4B to stream-copy (no re-encoding)")
-    return "; ".join(parts)
+    first = validate_aac_encoding(ffmpeg, encoder, str(plan.target_rates[0]))
+    print(f"Audio handling: {AAC_ENCODERS[encoder]}; {plan.description()}")
+    if len(plan.target_rates) == 1:
+        return ["-c:a", encoder, "-b:a", first]
+    return ["-c:a", encoder, *[flag for i, rate in enumerate(plan.target_rates) for flag in (f"-b:a:{i}", normalize_aac_bitrate(str(rate)))]]
 
 
 def review_batch_encoding(args: argparse.Namespace, ffmpeg: str, items: list[dict]) -> None:
-    paths = [item["audio"] for item in items]
+    ffprobe = resolve_tool(args.ffprobe, "FFprobe")
     encoder = getattr(args, "encoder", DEFAULT_AAC_ENCODER)
-    if any(Path(path).suffix.lower() != ".m4b" for path in paths):
-        validate_aac_encoding(ffmpeg, encoder, args.bitrate)
-    print(f"Audio handling: {batch_encoding_description(paths, encoder, args.bitrate)}")
+    validated = False
+    for item in items:
+        path = Path(item["audio"])
+        duration, info = probe_audio(ffprobe, path)
+        plan = plan_encoding([(path, duration, info)], effective_bitrate_mode(args), effective_bitrate_value(args))
+        if not plan.copy and not validated:
+            validate_aac_encoding(ffmpeg, encoder, str(plan.target_rates[0]))
+            validated = True
+        print(f"Audio handling: {path.name}: {plan.description()}")
 
 
 def resolve_book_path(value: str, incoming_dir: str | None) -> Path:
@@ -462,7 +553,6 @@ def combine_audio(args: argparse.Namespace) -> None:
     files = scan_audio_files(folder)
     if len(files) < 2:
         raise ChapterToolError("The selected folder must contain at least two supported audio files.")
-    audio_options = encoding_args(args, ffmpeg)
     inferred = infer_folder_metadata(folder)
     title = (args.title or inferred["title"]).strip()
     author = (args.author or inferred["author"]).strip()
@@ -483,11 +573,15 @@ def combine_audio(args: argparse.Namespace) -> None:
         concat_path = work / "inputs.ffconcat"
         metadata_path = work / "chapters.ffmeta"
         concat_lines = ["ffconcat version 1.0"]
+        probed = []
         for index, source in enumerate(files, start=1):
             concat_lines.append("file " + escape_concat_path(source))
-            duration, _ = probe_audio(ffprobe, source)
+            duration, info = probe_audio(ffprobe, source)
+            probed.append((source, duration, info))
             chapters.append(Chapter(duration_ms, source.stem))
             duration_ms += int(round(duration * 1000))
+        plan = plan_encoding(probed, effective_bitrate_mode(args), effective_bitrate_value(args), combine=True)
+        audio_options = encoding_args(args, ffmpeg, plan)
         concat_path.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
         tags = {"title": title, "artist": author, "album_artist": author, "album": title, "genre": "Audiobook", "media_type": "2"}
         if year:
@@ -596,7 +690,8 @@ def add_chapters(args: argparse.Namespace) -> None:
     duration, source_info = probe_audio(ffprobe, audio)
     chapter_map = resolve_book_path(args.chapter_map, args.incoming_dir)
     chapters = read_chapter_map(chapter_map, duration)
-    audio_options = [] if audio.suffix.lower() == ".m4b" else encoding_args(args, ffmpeg)
+    plan = plan_encoding([(audio, duration, source_info)], effective_bitrate_mode(args), effective_bitrate_value(args))
+    audio_options = [] if plan.copy else encoding_args(args, ffmpeg, plan)
 
     if args.output:
         output = Path(args.output).expanduser()
@@ -628,7 +723,7 @@ def add_chapters(args: argparse.Namespace) -> None:
         ]
         if audio.suffix.lower() == ".m4b":
             command.extend(["-c", "copy"])
-            print("Audio handling: stream copy (no re-encoding)")
+            print(f"Audio handling: stream copy (no re-encoding); {plan.description()}")
         else:
             command.extend([*audio_options, "-c:v", "copy"])
         video_streams = [stream for stream in source_info.get("streams", []) if stream.get("codec_type") == "video"]
@@ -718,7 +813,7 @@ def batch_run_manifest(args: argparse.Namespace) -> None:
             output=item.get("output", ""),
             incoming_dir=None,
             output_dir=None,
-            bitrate=args.bitrate,
+            bitrate=args.bitrate, bitrate_mode=getattr(args, "bitrate_mode", None),
             encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER),
             ffmpeg=args.ffmpeg,
             ffprobe=args.ffprobe,
@@ -823,7 +918,7 @@ def run_periodic_fallback(
     manifest = Path(tempfile.gettempdir()) / f"audiobook-periodic-fallback-{os.getpid()}-{time.time_ns()}.json"
     try:
         manifest.write_text(json.dumps(prepared, indent=2), encoding="utf-8")
-        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER), ffmpeg=ffmpeg, ffprobe=ffprobe)
+        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, bitrate_mode=getattr(args, "bitrate_mode", None), encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER), ffmpeg=ffmpeg, ffprobe=ffprobe)
         batch_run_manifest(worker_args)
     except ChapterToolError as exc:
         print(f"Periodic fallback batch ended with errors: {exc}", file=sys.stderr)
@@ -953,7 +1048,7 @@ def batch_add_chapters(args: argparse.Namespace) -> None:
     manifest = Path(tempfile.gettempdir()) / f"audiobook-batch-{os.getpid()}-{time.time_ns()}.json"
     try:
         manifest.write_text(json.dumps(prepared, indent=2), encoding="utf-8")
-        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER), ffmpeg=ffmpeg, ffprobe=ffprobe)
+        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, bitrate_mode=getattr(args, "bitrate_mode", None), encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER), ffmpeg=ffmpeg, ffprobe=ffprobe)
         try:
             batch_run_manifest(worker_args)
         except ChapterToolError as exc:
@@ -1038,7 +1133,8 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--mode", required=True, choices=("internet", "interval", "manual"), help="Chapter source for the batch")
     batch.add_argument("--interval-minutes", type=float, default=15.0, help="Shared navigation-marker interval for --mode interval (default: 15)")
     batch.add_argument("--output-dir", help="Output folder (default: <folder>/Output); relative subfolders are mirrored")
-    batch.add_argument("--bitrate", default=DEFAULT_AAC_BITRATE, help="AAC bitrate for non-M4B input (default: 96k)")
+    batch.add_argument("--bitrate", help="Fixed target or maximum AAC bitrate (e.g. 96k); alone selects fixed mode")
+    batch.add_argument("--bitrate-mode", choices=BITRATE_MODES, help="Default: match source; fixed or maximum use --bitrate (96k if omitted)")
     batch.add_argument("--encoder", choices=AAC_ENCODERS, default=DEFAULT_AAC_ENCODER, help="AAC encoder for non-M4B input (default: aac)")
     batch.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable or path")
     batch.add_argument("--ffprobe", default="ffprobe", help="FFprobe executable or path")
@@ -1047,7 +1143,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     manifest = subparsers.add_parser("batch-run-manifest", help=argparse.SUPPRESS)
     manifest.add_argument("manifest", help="Internal JSON batch manifest")
-    manifest.add_argument("--bitrate", default=DEFAULT_AAC_BITRATE)
+    manifest.add_argument("--bitrate", help="Fixed target or maximum AAC bitrate (e.g. 96k); alone selects fixed mode")
+    manifest.add_argument("--bitrate-mode", choices=BITRATE_MODES, help="Default: match source; fixed or maximum use --bitrate (96k if omitted)")
     manifest.add_argument("--encoder", choices=AAC_ENCODERS, default=DEFAULT_AAC_ENCODER)
     manifest.add_argument("--ffmpeg", default="ffmpeg")
     manifest.add_argument("--ffprobe", default="ffprobe")
@@ -1060,7 +1157,8 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--output", help="Output M4B (overrides --output-dir; default is beside input)")
     add.add_argument("--incoming-dir", help="Base folder for relative audio, chapter-map, and notes paths")
     add.add_argument("--output-dir", help="Default folder for the completed M4B (overridden by --output)")
-    add.add_argument("--bitrate", default=DEFAULT_AAC_BITRATE, help="AAC bitrate for non-M4B input (default: 96k)")
+    add.add_argument("--bitrate", help="Fixed target or maximum AAC bitrate (e.g. 96k); alone selects fixed mode")
+    add.add_argument("--bitrate-mode", choices=BITRATE_MODES, help="Default: match source; fixed or maximum use --bitrate (96k if omitted)")
     add.add_argument("--encoder", choices=AAC_ENCODERS, default=DEFAULT_AAC_ENCODER, help="AAC encoder for non-M4B input (default: aac)")
     add.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable or path (default: ffmpeg on PATH)")
     add.add_argument("--ffprobe", default="ffprobe", help="FFprobe executable or path (default: ffprobe on PATH)")
@@ -1073,7 +1171,8 @@ def build_parser() -> argparse.ArgumentParser:
     combine.add_argument("--author", help="Author (default: inferred from parent folder)")
     combine.add_argument("--year", help="Publication year (default: inferred from folder name)")
     combine.add_argument("--output", help="Output M4B (default: parent folder, named from year and title)")
-    combine.add_argument("--bitrate", default=DEFAULT_AAC_BITRATE, help="AAC bitrate (default: 96k)")
+    combine.add_argument("--bitrate", help="Fixed target or maximum AAC bitrate (e.g. 96k); alone selects fixed mode")
+    combine.add_argument("--bitrate-mode", choices=BITRATE_MODES, help="Default: match source; fixed or maximum use --bitrate (96k if omitted)")
     combine.add_argument("--encoder", choices=AAC_ENCODERS, default=DEFAULT_AAC_ENCODER, help="AAC encoder (default: aac)")
     combine.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable or path")
     combine.add_argument("--ffprobe", default="ffprobe", help="FFprobe executable or path")

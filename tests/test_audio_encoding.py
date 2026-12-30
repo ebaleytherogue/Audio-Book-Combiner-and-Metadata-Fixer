@@ -32,9 +32,26 @@ class EncodingTests(unittest.TestCase):
                         ["batch-add-chapters", "books", "--mode", "interval"], ["batch-run-manifest", "manifest.json"]):
             with self.subTest(command=command):
                 args = self.parser.parse_args(command)
-                self.assertEqual((args.encoder, args.bitrate), ("aac", "96k"))
+                self.assertEqual((args.encoder, args.bitrate), ("aac", None))
+                self.assertEqual(cli.effective_bitrate_mode(args), "match")
                 args = self.parser.parse_args([*command, "--encoder", "libfdk_aac", "--bitrate", "128k"])
                 self.assertEqual((args.encoder, args.bitrate), ("libfdk_aac", "128k"))
+                self.assertEqual(cli.effective_bitrate_mode(args), "fixed")
+
+    def test_bitrate_plans(self):
+        low = (Path("low.mp3"), 100, {"streams": [{"codec_type": "audio", "bit_rate": "64000"}, {"codec_type": "video", "bit_rate": "999999"}]})
+        high = (Path("high.mp3"), 300, {"streams": [{"codec_type": "audio", "bit_rate": "128000"}]})
+        self.assertEqual(cli.plan_encoding([low], "match", "invalid").target_rates, (64000,))
+        self.assertEqual(cli.plan_encoding([low], "fixed", "96k").estimated_bytes, 1200000)
+        self.assertEqual(cli.plan_encoding([low], "maximum", "96k").target_rates, (64000,))
+        self.assertEqual(cli.plan_encoding([high], "maximum", "96k").target_rates, (96000,))
+        self.assertEqual(cli.plan_encoding([low, high], "match", "96k", combine=True).target_rates, (112000,))
+        unknown = (Path("unknown.opus"), 100, {"streams": [{"codec_type": "audio"}], "format": {"bit_rate": "999999"}})
+        with self.assertRaisesRegex(cli.ChapterToolError, "Choose Fixed bitrate"):
+            cli.plan_encoding([unknown], "match", "96k")
+        self.assertEqual(cli.plan_encoding([unknown], "fixed", "48k").target_rates, (48000,))
+        pcm = (Path("pcm.wav"), 100, {"streams": [{"codec_type": "audio", "bit_rate": "1536000"}]})
+        self.assertEqual(cli.plan_encoding([pcm], "match", "96k").target_rates, (512000,))
 
     def test_detect_selected_ffmpeg_and_no_fallback(self):
         listing = "Encoders:\n A....D aac Native AAC\n A..... libfdk_aac FDK AAC\n V..... libfdk_xhe_aac Other\n A..... libopus Opus\n"
@@ -99,7 +116,7 @@ class EncodingTests(unittest.TestCase):
         with patch.object(cli, "resolve_tool", side_effect=lambda value, label: value), patch.object(cli, "probe_audio", return_value=(120.0, {})), patch.object(cli, "detect_aac_encoders", return_value={"libfdk_aac"}), patch("builtins.input", return_value=""), patch.object(cli, "batch_run_manifest") as batch:
             cli.batch_add_chapters(args)
             self.assertEqual((batch.call_args.args[0].encoder, batch.call_args.args[0].bitrate), ("libfdk_aac", "80k"))
-        with patch.object(cli, "detect_aac_encoders", return_value={"libfdk_aac"}), patch("builtins.input", side_effect=["y", "ALL", ""]), patch.object(cli, "batch_run_manifest") as batch:
+        with patch.object(cli, "resolve_tool", side_effect=lambda value, label: value), patch.object(cli, "probe_audio", return_value=(120.0, {})), patch.object(cli, "detect_aac_encoders", return_value={"libfdk_aac"}), patch("builtins.input", side_effect=["y", "ALL", ""]), patch.object(cli, "batch_run_manifest") as batch:
             cli.run_periodic_fallback(args, [{"audio": source, "duration": 120.0, "reason": "No match"}], self.root, self.root / "Output", "ffmpeg", "ffprobe")
             self.assertEqual((batch.call_args.args[0].encoder, batch.call_args.args[0].bitrate), ("libfdk_aac", "80k"))
 
@@ -131,26 +148,66 @@ class EncodingPreferencesTests(unittest.TestCase):
                 time.sleep(.02)
             self.assertFalse(fdk.instate(["disabled"]))
             fdk.invoke()
-            bitrate = next(w for w in widgets if isinstance(w, ttk.Combobox))
+            mode, bitrate = [w for w in widgets if isinstance(w, ttk.Combobox)]
+            self.assertEqual(mode.get(), "Match source bitrate")
+            self.assertTrue(bitrate.instate(["disabled"]))
+            mode.set("Fixed bitrate")
+            self.assertFalse(bitrate.instate(["disabled"]))
             bitrate.set("112")
             next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "Save").invoke()
             self.assertEqual(save.call_args.args[0]["aac_encoder"], "libfdk_aac")
             self.assertEqual(save.call_args.args[0]["aac_bitrate"], "112k")
+            self.assertEqual(save.call_args.args[0]["aac_bitrate_mode"], "fixed")
             dialog = self.app.show_preferences()
             widgets = list(self.widgets(dialog))
             next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "Restore Defaults").invoke()
             next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "Save").invoke()
             self.assertEqual((self.app.preferences["aac_encoder"], self.app.preferences["aac_bitrate"]), ("aac", "96k"))
+            self.assertEqual(self.app.preferences["aac_bitrate_mode"], "match")
 
     def test_review_stream_copy_ignores_unavailable_encoder(self):
         self.app.preferences.update(aac_encoder="libfdk_aac", aac_bitrate="invalid")
-        with patch.object(cli, "detect_aac_encoders") as detect:
-            self.assertEqual(self.app._review_encoding(["book.m4b"], self.app), ("Stream copy; no re-encoding", []))
-            detect.assert_not_called()
-        self.app.preferences["aac_bitrate"] = "128k"
-        with patch.object(cli, "detect_aac_encoders", return_value={"aac"}), patch("audiobook_app.messagebox.showerror") as error:
-            self.assertIsNone(self.app._review_encoding(["book.mp3"], self.app))
-            error.assert_called_once()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "book.m4b"
+            path.write_bytes(b"original")
+            def inspect_dialog():
+                dialog = next(w for w in self.app.winfo_children() if isinstance(w, tk.Toplevel))
+                widgets = list(self.widgets(dialog))
+                self.assertTrue(all(w.instate(["disabled"]) for w in widgets if isinstance(w, ttk.Combobox)))
+                tree = next(w for w in widgets if isinstance(w, ttk.Treeview))
+                self.assertIn("stream copy", tree.item(tree.get_children()[0], "values")[2])
+                next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "Continue").invoke()
+            with patch.object(cli, "resolve_tool", return_value="ffprobe"), patch.object(cli, "probe_audio", return_value=(60, {"streams": [{"codec_type": "audio", "bit_rate": "64000"}]})), patch.object(cli, "detect_aac_encoders") as detect:
+                self.app.after(100, inspect_dialog)
+                summary, flags = self.app._review_encoding([path], self.app)
+                self.assertIn("Stream copy", summary)
+                self.assertEqual(flags, [])
+                detect.assert_not_called()
+
+    def test_live_review_modes(self):
+        def inspect_dialog():
+            dialog = next(w for w in self.app.winfo_children() if isinstance(w, tk.Toplevel))
+            widgets = list(self.widgets(dialog))
+            mode, bitrate = [w for w in widgets if isinstance(w, ttk.Combobox)]
+            tree = next(w for w in widgets if isinstance(w, ttk.Treeview))
+            def row():
+                return tree.item(tree.get_children()[0], "values")
+            self.assertEqual(row()[1:], ("64 kbps", "64 kbps", "782.9 MB"))
+            self.assertTrue(bitrate.instate(["disabled"]))
+            mode.set("Fixed bitrate")
+            bitrate.set("96")
+            self.assertEqual(row()[2:], ("96 kbps", "1,174.3 MB"))
+            mode.set("Maximum bitrate")
+            self.assertEqual(row()[2], "64 kbps")
+            bitrate.set("48")
+            self.assertEqual(row()[2:], ("48 kbps", "587.2 MB"))
+            next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "Continue").invoke()
+        with patch.object(cli, "resolve_tool", return_value="ffprobe"), patch.object(cli, "probe_audio", return_value=(97859.556, {"streams": [{"codec_type": "audio", "bit_rate": "64000"}]})), patch.object(cli, "detect_aac_encoders", return_value={"aac"}):
+            self.app.after(100, inspect_dialog)
+            self.app.after(3000, lambda: [w.destroy() for w in self.app.winfo_children() if isinstance(w, tk.Toplevel)])
+            summary, flags = self.app._review_encoding(["book.mp3"], self.app)
+            self.assertIn("587.2 MB", summary)
+            self.assertEqual(flags, ["--encoder", "aac", "--bitrate-mode", "maximum", "--bitrate", "48k"])
 
     def test_unavailable_saved_fdk_stays_selected_and_layout_fits(self):
         self.app.preferences.update(aac_encoder="libfdk_aac", aac_bitrate="128k")

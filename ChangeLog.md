@@ -2,7 +2,25 @@
 
 This file records user-facing changes to the Audiobook Combiner and Metadata Fixer.
 
-## Unreleased - targeting v1.1.1
+## Unreleased - targeting v1.1.2
+
+### Source-aware AAC Bitrate and Conversion Review
+
+- Added three bitrate modes: Match source bitrate (default), Fixed bitrate, and Maximum bitrate. Preferences establish defaults; an editable conversion review allows a per-operation override for single audiobooks, combined tracks, batch jobs and periodic fallback.
+- Shows the actual source audio bitrate, target AAC bitrate and estimated output size before processing, including per-book batch estimates. Combined tracks use a duration-weighted source average. Maximum caps the requested encoder target, not actual encoded file size.
+- Match source respects the supported 8–512 kbps range; if audio bitrate is unavailable, select Fixed bitrate. Existing M4B chapter and metadata operations continue to stream-copy audio without regard to AAC settings.
+- Added `--bitrate-mode match|fixed|maximum` to the CLI. Existing explicit `--bitrate` commands still select Fixed bitrate when no mode is provided. Legacy BAT tools and subtitle extraction are unchanged.
+- Windows About dialog identifies the application version.
+
+### Preferences Window Location
+
+- The existing Remember window location between sessions option now remembers the Preferences window position independently of the main window, including when closing with Save, Cancel, or the title-bar close button. If a saved position is no longer visible on a connected display, Preferences opens centered on the main window's display.
+
+### Windows Executable Version Information
+
+- Windows portable builds now embed File version, Product version and the application name in the EXE's Properties > Details, matching the About dialog. The build rejects a mismatched ZIP version and verifies the executable metadata before packaging, including for development builds.
+
+## v1.1.1 - 2026-12-28
 
 ### Project Naming Standardization
 

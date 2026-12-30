@@ -24,7 +24,7 @@ Choose **File > Preferences** to set:
 - **FFmpeg executable** and **FFprobe executable**: command names on `PATH` or full paths to the programs.
 - **Audio Encoding**: select FFmpeg Native AAC (`aac`, default) or Fraunhofer FDK AAC (`libfdk_aac`, when available). Choose a bitrate preset or enter a custom target bitrate of 8–512 kbps; the default is 96 kbps. The preview shows the encoder arguments and approximate size of a 10-hour audiobook. **Restore Defaults** resets only the encoding settings.
 - **Display FFmpeg console window during processing**: show or hide FFmpeg's own output window during desktop workflows. Enabled by default; the app's progress window remains available either way.
-- **Remember window location between sessions**: restores the main window's last screen position when it remains on a connected display. If the saved position is off-screen, the app opens centered.
+- **Remember window location between sessions**: independently restores the main and Preferences windows' last screen positions when they remain visible on connected displays. Preferences remembers its position on Save, Cancel, or title-bar close; an off-screen position falls back to the center of the main window's display.
 
 The preferences file is saved in the current Windows user's application-data folder. Changes made to the folder fields in Preferences are defaults for the desktop app. The CLI also accepts explicit `--incoming-dir` and `--output-dir` options.
 
@@ -42,7 +42,15 @@ The Internet option sends detected title, author, narrator, runtime, language, a
 
 Manual CSV maps use UTF-8 with `start,title` columns. Folder mode creates or opens a separate CSV for each book. Review the chapter list and output summary before creating the M4B.
 
-Review the chapter list and output summary before creating the M4B. M4B input is stream-copied. Other supported audio input uses the configured AAC encoder and bitrate (native AAC at 96 kbps by default). The app verifies that the output has audio and the expected chapter titles and boundaries; test the result in your playback apps before replacing a library copy.
+Review the chapter list and output summary before creating the M4B. M4B input is stream-copied. Other supported audio input uses the configured AAC encoder and bitrate (native AAC matching the source bitrate by default). The app verifies that the output has audio and the expected chapter titles and boundaries; test the result in your playback apps before replacing a library copy.
+
+**Review audio encoding** opens before the final confirmation in all audiobook-creation workflows, including batches and periodic fallback. It displays actual source audio bitrate from FFprobe, selected target bitrate, and estimated output size for each book. Override the mode or bitrate here for this operation only:
+
+- **Match source bitrate:** use the reported audio bitrate, limited to the supported 8–512 kbps range.
+- **Fixed bitrate:** request exactly the chosen AAC target, even if the source rate is lower.
+- **Maximum bitrate:** request the lower of the source rate and the chosen maximum. This caps the requested bitrate, not actual encoded size.
+
+Combined books use the duration-weighted average of the tracks' first audio streams. Multiple streams in a single non-M4B input are displayed separately and encoded using their individual targets. If FFprobe cannot determine an audio rate, select Fixed bitrate; the file's overall container rate is not treated as an audio bitrate. Estimates use decimal MB and exclude container/artwork overhead; actual size may differ. Existing M4Bs being chaptered are always stream-copied, regardless of mode, with original file size used as an estimate.
 
 The source file is not modified. Existing output files are not overwritten.
 

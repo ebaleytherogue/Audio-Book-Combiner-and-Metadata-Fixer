@@ -85,7 +85,7 @@ Run `python audiobook_chapters.py --help` for the available commands. For help o
 
 ### Choose an AAC encoder and bitrate
 
-The `combine`, `add-chapters`, and `batch-add-chapters` commands accept `--encoder aac` or `--encoder libfdk_aac` and `--bitrate 128k` (default `96k`). For example:
+The `combine`, `add-chapters`, and `batch-add-chapters` commands accept `--encoder aac` or `--encoder libfdk_aac` and `--bitrate 128k` (selects Fixed bitrate). With no bitrate arguments, Match source bitrate is the default. Use `--bitrate-mode maximum --bitrate 96k` to cap the target, or `--bitrate-mode match` explicitly. For example:
 
 ```text
 python audiobook_chapters.py combine "Book Audio" --author "Author Name" --encoder libfdk_aac --bitrate 128k

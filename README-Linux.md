@@ -96,9 +96,9 @@ python3 audiobook_chapters.py combine "/path/to/Book Audio" \
   --bitrate 128k
 ```
 
-The default encoder is native AAC (`aac`) and the default target bitrate is 96 kbps. The command asks you to confirm before combining and will not overwrite an existing output. `--yes` skips the confirmation prompt.
+The default encoder is native AAC (`aac`) and the default mode matches the source audio bitrate. The command asks you to confirm before combining and will not overwrite an existing output. `--yes` skips the confirmation prompt.
 
-The `combine`, `add-chapters`, and `batch-add-chapters` commands accept `--encoder aac` or `--encoder libfdk_aac` plus `--bitrate 128k` (custom targets: 8–512 kbps). For example, append `--encoder libfdk_aac --bitrate 128k` to select Fraunhofer FDK AAC. Check `ffmpeg -hide_banner -encoders | grep aac` first; some builds do not include FDK AAC. Configure a compatible executable with `--ffmpeg /path/to/ffmpeg` if needed. See [FFmpeg's FDK AAC documentation](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac) for build requirements. The tool will not silently substitute another encoder. Actual supported rates depend on source and encoder.
+The `combine`, `add-chapters`, and `batch-add-chapters` commands accept `--encoder aac` or `--encoder libfdk_aac` plus `--bitrate 128k` (custom targets: 8–512 kbps). For example, append `--encoder libfdk_aac --bitrate 128k` to select Fraunhofer FDK AAC. Check `ffmpeg -hide_banner -encoders | grep aac` first; some builds do not include FDK AAC. Configure a compatible executable with `--ffmpeg /path/to/ffmpeg` if needed. See [FFmpeg's FDK AAC documentation](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac) for build requirements. Specify `--bitrate-mode maximum --bitrate 96k` to cap the requested target, or `--bitrate-mode match` to match the source. The tool will not silently substitute another encoder. Actual supported rates depend on source and encoder.
 
 ## Fix the tags on an existing M4B
 
@@ -132,7 +132,7 @@ python3 audiobook_chapters.py add-chapters "/path/to/Book.mp3" \
   --output-dir "/path/to/Output"
 ```
 
-For an M4B input, the tool stream-copies the audio without requiring the selected AAC encoder or changing the bitrate. Other supported audio inputs use the configured encoder and target bitrate (native AAC at 96 kbps by default); use `--encoder` and `--bitrate` to change them. The source is not modified. The tool asks you to confirm before processing and verifies the resulting audio and chapter markers.
+For an M4B input, the tool stream-copies the audio without requiring the selected AAC encoder or changing the bitrate. Other supported audio inputs use the configured encoder and target bitrate (native AAC matching the source bitrate by default); use `--encoder` and `--bitrate` to change them. The source is not modified. The tool asks you to confirm before processing and verifies the resulting audio and chapter markers.
 
 ### Make a periodic starter map
 

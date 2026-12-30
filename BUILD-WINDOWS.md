@@ -30,12 +30,12 @@ The `.venv` folder persists between sessions. Activation is not required. If the
 
 ## Build
 
-For a development build, create the portable app folder and a versioned test ZIP under `dist`:
+For a development build, create the portable app folder under `dist` without creating a ZIP:
 
 ```powershell
 Set-Location -LiteralPath 'G:\Code_Repositories\Audiobook Combiner and Metadata Fixer'
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-.\build-windows.ps1 -Version v0.0.0
+.\build-windows.ps1
 ```
 
 To build using another Windows x64 Python installation, pass it explicitly:
@@ -47,12 +47,18 @@ To build using another Windows x64 Python installation, pass it explicitly:
 To also create a versioned ZIP:
 
 ```powershell
-.\build-windows.ps1 -Version v1.1.1
+.\build-windows.ps1 -Version v1.1.2
 ```
 
-The script creates `dist\Audiobook Combiner and Metadata Fixer` with the EXE, `_internal` runtime folder, CLI script, templates, BAT workflows, `AI_Disclosure.md`, and user guides. With `-Version`, it also creates `dist\Audiobook-Combiner-Windows-x64-Portable_v1.1.1.zip`. A repeated build replaces the PyInstaller output folder and a ZIP with the same versioned name.
+The script creates `dist\Audiobook Combiner and Metadata Fixer` with the EXE, `_internal` runtime folder, CLI script, templates, BAT workflows, `AI_Disclosure.md`, and user guides. With `-Version`, it also creates `dist\Audiobook-Combiner-Windows-x64-Portable_v1.1.2.zip`. The supplied version must match `APP_VERSION` in `audiobook_app.py`; development builds also embed that version in the EXE. The build verifies the Windows File version and Product version before packaging. A repeated build replaces the PyInstaller output folder and a ZIP with the same versioned name.
 
 ## Check the build
+
+Check the executable's **Properties > Details** for File version and Product version, or inspect it from PowerShell:
+
+```powershell
+(Get-Item -LiteralPath '.\dist\Audiobook Combiner and Metadata Fixer\Audiobook Combiner and Metadata Fixer.exe').VersionInfo | Select-Object FileVersion, ProductVersion
+```
 
 1. Launch the EXE from the generated folder and confirm all four home-screen Open buttons and the footer are visible without resizing. Check that the home window cannot be resized, that guided workflows remain resizable, and that returning home restores its fitted size.
 2. Open **File > Preferences** and confirm the Incoming and Output folder fields can be selected and saved.

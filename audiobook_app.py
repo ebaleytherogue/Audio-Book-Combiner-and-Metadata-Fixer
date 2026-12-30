@@ -27,6 +27,7 @@ APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 TEMPLATE = RESOURCE_DIR / "templates" / "Chapter_Research_Notes.template.md"
 APP_NAME = "Audiobook Combiner and Metadata Fixer"
+APP_VERSION = "1.1.2"
 
 
 def preferences_path() -> Path:
@@ -50,6 +51,7 @@ def load_preferences() -> dict:
         "ffprobe": "ffprobe",
         "aac_encoder": chapter_cli.DEFAULT_AAC_ENCODER,
         "aac_bitrate": chapter_cli.DEFAULT_AAC_BITRATE,
+        "aac_bitrate_mode": chapter_cli.DEFAULT_BITRATE_MODE,
     }
 
 
@@ -71,6 +73,59 @@ def fmt_time(ms: int) -> str:
 def existing_folder(value: str | Path | None) -> str:
     candidate = Path(value).expanduser() if value else Path.home()
     return str(candidate if candidate.is_dir() else Path.home())
+
+
+def display_work_areas(window: tk.Misc) -> list[tuple[int, int, int, int]]:
+    """Return connected display work areas, including displays left of the primary."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        areas = []
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE,
+                                          wintypes.HDC, ctypes.POINTER(wintypes.RECT),
+                                          wintypes.LPARAM)
+        user32 = ctypes.windll.user32
+        get_monitor_info = user32.GetMonitorInfoW
+        get_monitor_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
+        get_monitor_info.restype = wintypes.BOOL
+
+        @callback_type
+        def collect(monitor, dc, rect, data):
+            info = MonitorInfo()
+            info.cbSize = ctypes.sizeof(info)
+            if get_monitor_info(monitor, ctypes.byref(info)):
+                work = info.rcWork
+                areas.append((work.left, work.top, work.right, work.bottom))
+            return True
+
+        if user32.EnumDisplayMonitors(None, None, collect, 0) and areas:
+            return areas
+    left, top = window.winfo_vrootx(), window.winfo_vrooty()
+    return [(left, top, left + window.winfo_vrootwidth(), top + window.winfo_vrootheight())]
+
+
+def preferences_window_position(location, width: int, height: int,
+                                areas: list[tuple[int, int, int, int]],
+                                parent_center: tuple[int, int]) -> tuple[int, int]:
+    """Restore a visible position or center on the main window's display."""
+    if isinstance(location, dict):
+        try:
+            x, y = int(location["x"]), int(location["y"])
+            if any(left <= x and top <= y and x + width <= right and y + height <= bottom
+                   for left, top, right, bottom in areas):
+                return x, y
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+    px, py = parent_center
+    left, top, right, bottom = min(areas, key=lambda area: (
+        max(area[0] - px, 0, px - area[2]) ** 2 +
+        max(area[1] - py, 0, py - area[3]) ** 2))
+    return max(left, left + (right - left - width) // 2), max(top, top + (bottom - top - height) // 2)
 
 
 class AudioBookApp(tk.Tk):
@@ -127,7 +182,7 @@ class AudioBookApp(tk.Tk):
         help_menu.add_command(label="Windows quick start", command=self.open_windows_readme)
         help_menu.add_command(label="AI Disclosure", command=self.open_ai_disclosure)
         help_menu.add_command(label="Command-line help", command=self.show_cli_help)
-        help_menu.add_command(label="About", command=lambda: messagebox.showinfo(APP_NAME, "Audiobook and subtitle tools with a cross-platform command-line workflow."))
+        help_menu.add_command(label="About", command=lambda: messagebox.showinfo(APP_NAME, f"Version {APP_VERSION}\nAudiobook and subtitle tools with a cross-platform command-line workflow."))
         menu.add_cascade(label="Help", menu=help_menu)
         self.config(menu=menu)
 
@@ -182,9 +237,9 @@ class AudioBookApp(tk.Tk):
 
     def show_preferences(self) -> tk.Toplevel:
         dialog = tk.Toplevel(self)
+        dialog.withdraw()
         dialog.title("Preferences")
         dialog.transient(self)
-        dialog.grab_set()
         dialog.resizable(True, False)
         frame = ttk.Frame(dialog, padding=20)
         frame.pack(fill="both", expand=True)
@@ -219,29 +274,38 @@ class AudioBookApp(tk.Tk):
         fdk_radio.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
         status = tk.StringVar(value="Checking configured FFmpeg for AAC encoders...")
         ttk.Label(encoding, textvariable=status, wraplength=610).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 6))
-        ttk.Label(encoding, text="Default audio bitrate (kbps):").grid(row=3, column=0, sticky="w", pady=4)
-        ttk.Combobox(encoding, textvariable=bitrate_var, values=chapter_cli.AAC_BITRATE_PRESETS, width=12).grid(row=3, column=1, sticky="w", pady=4)
-        ttk.Label(encoding, text="Choose a preset or enter a custom rate (8–512 kbps). Applies only to re-encoding.", wraplength=710).grid(row=4, column=0, columnspan=3, sticky="w")
+        mode_var = tk.StringVar(value=chapter_cli.BITRATE_MODES.get(self.preferences.get("aac_bitrate_mode"), chapter_cli.BITRATE_MODES[chapter_cli.DEFAULT_BITRATE_MODE]))
+        ttk.Label(encoding, text="Bitrate mode:").grid(row=3, column=0, sticky="w", pady=4)
+        ttk.Combobox(encoding, textvariable=mode_var, values=list(chapter_cli.BITRATE_MODES.values()), state="readonly", width=24).grid(row=3, column=1, sticky="w", pady=4)
+        ttk.Label(encoding, text="Fixed / maximum bitrate (kbps):").grid(row=4, column=0, sticky="w", pady=4)
+        bitrate_box = ttk.Combobox(encoding, textvariable=bitrate_var, values=chapter_cli.AAC_BITRATE_PRESETS, width=12)
+        bitrate_box.grid(row=4, column=1, sticky="w", pady=4)
         estimate = tk.StringVar()
         ttk.Label(encoding, textvariable=estimate, wraplength=710).grid(row=5, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
         def update_encoding_estimate(*_args) -> None:
+            match = mode_var.get() == chapter_cli.BITRATE_MODES["match"]
+            bitrate_box.configure(state="disabled" if match else "normal")
+            if match:
+                estimate.set("Match source is the default. Review actual source/target rates and estimated size before conversion.")
+                return
             try:
                 bitrate = chapter_cli.normalize_aac_bitrate(bitrate_var.get().strip() + "k")
                 size_mb = float(chapter_cli.bitrate_kbps(bitrate)) * 4.5
-                estimate.set(f"-c:a {encoder_var.get()} -b:a {bitrate}   |   10-hour audiobook: approximately {size_mb:,.0f} MB")
+                estimate.set(f"{mode_var.get()}: {chapter_cli.bitrate_kbps(bitrate)} kbps; 10 hours at this target ≈ {size_mb:,.0f} MB. Range: 8–512 kbps.")
             except chapter_cli.ChapterToolError:
-                estimate.set("Enter a valid bitrate to preview the encoding settings.")
+                estimate.set("Enter a valid bitrate (8–512 kbps).")
 
-        encoder_var.trace_add("write", update_encoding_estimate)
+        mode_var.trace_add("write", update_encoding_estimate)
         bitrate_var.trace_add("write", update_encoding_estimate)
         update_encoding_estimate()
 
         def restore_encoding_defaults() -> None:
             encoder_var.set(chapter_cli.DEFAULT_AAC_ENCODER)
+            mode_var.set(chapter_cli.BITRATE_MODES[chapter_cli.DEFAULT_BITRATE_MODE])
             bitrate_var.set(chapter_cli.bitrate_kbps(chapter_cli.DEFAULT_AAC_BITRATE))
 
-        ttk.Button(encoding, text="Restore Defaults", command=restore_encoding_defaults).grid(row=3, column=2, sticky="e", padx=(8, 0))
+        ttk.Button(encoding, text="Restore Defaults", command=restore_encoding_defaults).grid(row=4, column=2, sticky="e", padx=(8, 0))
         encoding.columnconfigure(1, weight=1)
         encoder_results = queue.Queue()
         probe_generation = 0
@@ -319,13 +383,38 @@ class AudioBookApp(tk.Tk):
 
         actions = ttk.Frame(frame)
         actions.grid(row=10, column=0, columnspan=3, sticky="e", pady=(18, 0))
-        ttk.Button(actions, text="Cancel", command=dialog.destroy).pack(side="right", padx=(8, 0))
+        def remember_dialog_position(updated: dict) -> None:
+            if updated.get("remember_window_location", True):
+                dialog.update_idletasks()
+                updated["preferences_window_location"] = {"x": dialog.winfo_x(), "y": dialog.winfo_y()}
+
+        def cancel() -> None:
+            # Cancel discards preference edits, but remembers window placement
+            # using the previously saved checkbox setting.
+            if self.preferences.get("remember_window_location", True):
+                updated = dict(self.preferences)
+                remember_dialog_position(updated)
+                try:
+                    save_preferences(updated)
+                    self.preferences = updated
+                except OSError:
+                    pass
+            dialog.destroy()
+
+        ttk.Button(actions, text="Cancel", command=cancel).pack(side="right", padx=(8, 0))
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
 
         def save() -> None:
             updated = dict(self.preferences)
             try:
                 encoder = encoder_var.get()
-                bitrate = chapter_cli.normalize_aac_bitrate(bitrate_var.get().strip() + "k")
+                mode = next(key for key, label in chapter_cli.BITRATE_MODES.items() if label == mode_var.get())
+                try:
+                    bitrate = chapter_cli.normalize_aac_bitrate(bitrate_var.get().strip() + "k")
+                except chapter_cli.ChapterToolError:
+                    if mode != "match":
+                        raise
+                    bitrate = chapter_cli.DEFAULT_AAC_BITRATE
                 if encoder not in chapter_cli.AAC_ENCODERS:
                     raise chapter_cli.ChapterToolError("Select an AAC encoder.")
                 if encoder == "libfdk_aac":
@@ -349,9 +438,11 @@ class AudioBookApp(tk.Tk):
                 "ffprobe": values["FFprobe executable"].get().strip() or "ffprobe",
                 "aac_encoder": encoder,
                 "aac_bitrate": bitrate,
+                "aac_bitrate_mode": mode,
                 "remember_window_location": remember_location.get(),
                 "show_ffmpeg_console": show_ffmpeg_console.get(),
             })
+            remember_dialog_position(updated)
             try:
                 save_preferences(updated)
             except OSError as exc:
@@ -362,30 +453,146 @@ class AudioBookApp(tk.Tk):
 
         ttk.Button(actions, text="Save", command=save).pack(side="right")
         dialog.update_idletasks()
-        dialog.geometry(f"{max(860, frame.winfo_reqwidth())}x{frame.winfo_reqheight() + 35}")
+        width, height = max(860, frame.winfo_reqwidth()), frame.winfo_reqheight() + 35
+        location = (self.preferences.get("preferences_window_location")
+                    if self.preferences.get("remember_window_location", True) else None)
+        x, y = preferences_window_position(location, width, height, display_work_areas(dialog),
+                                          (self.winfo_rootx() + self.winfo_width() // 2,
+                                           self.winfo_rooty() + self.winfo_height() // 2))
+        # Explicit positive geometry anchors allow signed absolute coordinates
+        # on monitors to the left of or above the primary display.
+        dialog.geometry(f"{width}x{height}+{x}+{y}")
+        dialog.deiconify()
+        dialog.grab_set()
         return dialog
 
-    def _encoding_settings(self) -> tuple[str, str]:
+    def _encoding_settings(self) -> tuple[str, str, str]:
         return (self.preferences.get("aac_encoder", chapter_cli.DEFAULT_AAC_ENCODER),
-                self.preferences.get("aac_bitrate", chapter_cli.DEFAULT_AAC_BITRATE))
+                self.preferences.get("aac_bitrate", chapter_cli.DEFAULT_AAC_BITRATE),
+                self.preferences.get("aac_bitrate_mode", chapter_cli.DEFAULT_BITRATE_MODE))
 
     def _encoding_summary(self) -> str:
+        encoder, bitrate, mode = self._encoding_settings()
         try:
-            return chapter_cli.encoding_description(*self._encoding_settings())
-        except chapter_cli.ChapterToolError:
-            return "Invalid audio encoding preference; review File > Preferences."
+            label = chapter_cli.BITRATE_MODES[mode]
+            if mode != "match":
+                label += f" ({chapter_cli.bitrate_kbps(bitrate)} kbps)"
+            return f"{chapter_cli.AAC_ENCODERS[encoder]} — {label}; adjustable at conversion review"
+        except (chapter_cli.ChapterToolError, KeyError):
+            return "Review audio encoding settings before conversion."
 
     def _review_encoding(self, paths: list[str | Path], parent, *, combine: bool = False) -> tuple[str, list[str]] | None:
-        encoder, bitrate = self._encoding_settings()
-        if not combine and all(Path(path).suffix.lower() == ".m4b" for path in paths):
-            return "Stream copy; no re-encoding", []
+        """An actual, editable conversion review shared by all audiobook workflows."""
+        encoder, bitrate, mode = self._encoding_settings()
         try:
-            bitrate = chapter_cli.validate_aac_encoding(self.preferences.get("ffmpeg", "ffmpeg"), encoder, bitrate)
-            summary = chapter_cli.encoding_description(encoder, bitrate) if combine else chapter_cli.batch_encoding_description(paths, encoder, bitrate)
-            return summary, ["--encoder", encoder, "--bitrate", bitrate]
-        except chapter_cli.ChapterToolError as exc:
-            messagebox.showerror("Audio Encoding", f"{exc}\n\nReview File > Preferences.", parent=parent)
+            ffprobe = chapter_cli.resolve_tool(self.preferences.get("ffprobe", "ffprobe"), "FFprobe")
+            sources = []
+            for path in map(Path, paths):
+                duration, info = chapter_cli.probe_audio(ffprobe, path)
+                sources.append((path, duration, info))
+        except (OSError, chapter_cli.ChapterToolError) as exc:
+            messagebox.showerror("Audio review", str(exc), parent=parent)
             return None
+        groups = [sources] if combine else [[source] for source in sources]
+        all_copy = not combine and all(path.suffix.lower() == ".m4b" for path, _, _ in sources)
+        dialog = tk.Toplevel(parent)
+        dialog.title("Review audio encoding")
+        dialog.transient(parent)
+        previous_grab = parent.grab_current()
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=16)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="Review audio bitrate and estimated output size", font=("Segoe UI", 13, "bold")).pack(anchor="w")
+        fields = ttk.Frame(frame)
+        fields.pack(fill="x", pady=(10, 8))
+        mode_var = tk.StringVar(value=chapter_cli.BITRATE_MODES.get(mode, chapter_cli.BITRATE_MODES["match"]))
+        try:
+            saved_kbps = chapter_cli.bitrate_kbps(bitrate)
+        except chapter_cli.ChapterToolError:
+            saved_kbps = "96"
+        bitrate_var = tk.StringVar(value=saved_kbps)
+        ttk.Label(fields, text="Bitrate mode:").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        mode_box = ttk.Combobox(fields, textvariable=mode_var, values=list(chapter_cli.BITRATE_MODES.values()), state="disabled" if all_copy else "readonly", width=26)
+        mode_box.grid(row=0, column=1, sticky="w")
+        ttk.Label(fields, text="Fixed / maximum (kbps):").grid(row=0, column=2, sticky="w", padx=(18, 8))
+        bitrate_box = ttk.Combobox(fields, textvariable=bitrate_var, values=chapter_cli.AAC_BITRATE_PRESETS, width=10)
+        bitrate_box.grid(row=0, column=3, sticky="w")
+        ttk.Label(fields, text="Stream copy — bitrate controls do not apply" if all_copy else f"Encoder: {chapter_cli.AAC_ENCODERS.get(encoder, encoder)} (change in File > Preferences)").grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        table_frame = ttk.Frame(frame)
+        table_frame.pack(fill="both", expand=True)
+        table = ttk.Treeview(table_frame, columns=("book", "source", "target", "size"), show="headings", height=min(10, max(2, len(groups))))
+        for col, label, width in (("book", "Source / combined book", 250), ("source", "Source audio bitrate", 155), ("target", "Target audio bitrate", 180), ("size", "Estimated output", 130)):
+            table.heading(col, text=label)
+            table.column(col, width=width, minwidth=70)
+        scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=table.yview)
+        table.configure(yscrollcommand=scrollbar.set)
+        table.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        status = tk.StringVar()
+        ttk.Label(frame, textvariable=status, wraplength=740, justify="left").pack(anchor="w", pady=(8, 4))
+        ttk.Label(frame, text="Estimates are audio payload size (decimal MB), before container/cover overhead; actual AAC rates vary. Maximum limits the requested AAC target, not the final file size. M4B copies use original file size as the estimate.", wraplength=740).pack(anchor="w")
+        footer = ttk.Frame(frame)
+        footer.pack(fill="x", pady=(12, 0))
+        ttk.Button(footer, text="Cancel", command=dialog.destroy).pack(side="left")
+        result = None
+        plans = []
+        selected_mode = "match"
+        selected_rate = chapter_cli.DEFAULT_AAC_BITRATE
+
+        def proceed():
+            nonlocal result
+            try:
+                if not all_copy:
+                    first_encode = next(plan for plan in plans if not plan.copy)
+                    chapter_cli.validate_aac_encoding(self.preferences.get("ffmpeg", "ffmpeg"), encoder, str(first_encode.target_rates[0]))
+            except chapter_cli.ChapterToolError as exc:
+                messagebox.showerror("Audio Encoding", str(exc), parent=dialog)
+                return
+            summary = "Stream copy; no re-encoding" if all_copy else f"{chapter_cli.AAC_ENCODERS[encoder]} — {chapter_cli.BITRATE_MODES[selected_mode]}" + (f" ({chapter_cli.bitrate_kbps(selected_rate)} kbps)" if selected_mode != "match" else "")
+            summary += f"; estimated output {chapter_cli.size_label(sum(plan.estimated_bytes for plan in plans))}"
+            if not all_copy and any(plan.copy for plan in plans):
+                summary += "; M4B inputs stream-copied"
+            if len(plans) == 1:
+                summary += f"; {plans[0].source_label} → {plans[0].target_label}"
+            flags = [] if all_copy else ["--encoder", encoder, "--bitrate-mode", selected_mode, "--bitrate", selected_rate]
+            result = summary, flags
+            dialog.destroy()
+
+        button = ttk.Button(footer, text="Continue", command=proceed)
+        button.pack(side="right")
+
+        def refresh(*_args):
+            nonlocal plans, selected_mode, selected_rate
+            selected_mode = next(key for key, label in chapter_cli.BITRATE_MODES.items() if label == mode_var.get())
+            bitrate_box.configure(state="disabled" if all_copy or selected_mode == "match" else "normal")
+            table.delete(*table.get_children())
+            plans = []
+            errors, notes = [], []
+            for group in groups:
+                name = f"Combined ({len(group)} tracks)" if combine else group[0][0].name
+                try:
+                    selected_rate = chapter_cli.DEFAULT_AAC_BITRATE if selected_mode == "match" or all_copy else chapter_cli.normalize_aac_bitrate(bitrate_var.get().strip() + "k")
+                    plan = chapter_cli.plan_encoding(group, selected_mode, selected_rate, combine=combine)
+                    plans.append(plan)
+                    table.insert("", "end", values=(name, plan.source_label, plan.target_label, chapter_cli.size_label(plan.estimated_bytes)))
+                    if plan.note:
+                        notes.append(plan.note)
+                except chapter_cli.ChapterToolError as exc:
+                    errors.append(str(exc))
+                    table.insert("", "end", values=(name, " / ".join(chapter_cli.rate_label(rate) for rate in chapter_cli.source_audio_rates(group[0][2])), "Unavailable", "—"))
+            button.configure(state="disabled" if errors else "normal")
+            status.set("; ".join(dict.fromkeys(errors)) if errors else f"Estimated total: {chapter_cli.size_label(sum(plan.estimated_bytes for plan in plans))}" + (" • " + "; ".join(dict.fromkeys(notes)) if notes else ""))
+
+        mode_var.trace_add("write", refresh)
+        bitrate_var.trace_add("write", refresh)
+        refresh()
+        dialog.update_idletasks()
+        dialog.minsize(780, dialog.winfo_reqheight())
+        dialog.geometry(f"{max(800, dialog.winfo_reqwidth())}x{dialog.winfo_reqheight()}")
+        dialog.wait_window()
+        if previous_grab and previous_grab.winfo_exists():
+            previous_grab.grab_set()
+        return result
 
     def _restore_window_location(self) -> None:
         self.update_idletasks()
@@ -1392,6 +1599,7 @@ class AudioBookApp(tk.Tk):
         audio_streams = sum(1 for stream in info.get("streams", []) if stream.get("codec_type") == "audio")
         self.audio_info_text.set(
             f"Name: {path.name}\nFormat: {path.suffix.lstrip('.').upper()}  ·  Duration: {chapter_cli.format_time(round(duration * 1000))}\n"
+            f"Source audio bitrate: {' / '.join(chapter_cli.rate_label(rate) for rate in chapter_cli.source_audio_rates(info))}\n"
             f"Size: {size:,.1f} MB  ·  Audio streams: {audio_streams}\n"
             f"Title: {tags.get('title', '(not embedded)')}  ·  Author/artist: {tags.get('artist', '(not embedded)')}  ·  Narrator/album artist: {tags.get('album_artist', '(not embedded)')}"
         )
@@ -1959,6 +2167,7 @@ class AudioBookApp(tk.Tk):
             ("Duration", chapter_cli.format_time(round(self.book["duration"] * 1000))),
             ("Chapter markers", str(len(self.chapters))),
             ("Output", str(output)),
+            ("Source audio bitrate", " / ".join(chapter_cli.rate_label(rate) for rate in chapter_cli.source_audio_rates(self.book["probe"]))),
             ("Audio handling", "Stream copy; no re-encoding" if is_m4b else self._encoding_summary()),
             ("Research notes", str(self.notes_path) if self.notes_path else "None"),
         ]
@@ -1974,7 +2183,7 @@ class AudioBookApp(tk.Tk):
         for index, chapter in enumerate(self.chapters, start=1):
             text.insert("end", f"{index:>3}.  {fmt_time(chapter.start_ms)}  {chapter.title}\n")
         text.configure(state="disabled")
-        self._wizard_buttons(page, back=self._back_to_map, next_command=self._start_processing, next_text="Create M4B")
+        self._wizard_buttons(page, back=self._back_to_map, next_command=self._start_processing, next_text="Review audio & create")
 
     def _back_to_map(self) -> None:
         self.wizard_step = 3
@@ -2216,7 +2425,7 @@ class AudioBookApp(tk.Tk):
             dialog.destroy()
             self._show_progress(self._worker_command(command), output)
 
-        ttk.Button(footer, text="Combine", command=combine).pack(side="right")
+        ttk.Button(footer, text="Review audio & combine", command=combine).pack(side="right")
 
     def start_metadata_workflow(self) -> None:
         selected = filedialog.askopenfilename(title="Select an M4B file", initialdir=existing_folder(self.preferences.get("incoming_dir")), filetypes=[("M4B audiobook", "*.m4b"), ("All files", "*.*")])
