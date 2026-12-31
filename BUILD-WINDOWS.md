@@ -50,7 +50,7 @@ To also create a versioned ZIP:
 .\build-windows.ps1 -Version vx.x.x
 ```
 
-The script creates `dist\Audiobook Combiner and Metadata Fixer` with the EXE, `_internal` runtime folder, CLI script, templates, BAT workflows, `AI_Disclosure.md`, and user guides. With `-Version`, it also creates `dist\Audiobook-Combiner-Windows-x64-Portable_v1.2.0.zip`. The supplied version must match `APP_VERSION` in `audiobook_app.py`; development builds also embed that version in the EXE. The build verifies the Windows File version and Product version before packaging. A repeated build replaces the PyInstaller output folder and a ZIP with the same versioned name.
+The script creates `dist\Audiobook Combiner and Metadata Fixer` with the EXE, `_internal` runtime folder, CLI script, templates, BAT workflows, `AI_Disclosure.md`, and user guides. With `-Version`, it also creates `dist\Audiobook-Combiner-Windows-x64-Portable_v1.2.0.zip`. The supplied version must match `APP_VERSION` in `audiobook_app.py`; development builds also embed that version in the EXE. The build verifies the Windows File version and Product version before packaging. A repeated build replaces the PyInstaller output folder and a ZIP with the same versioned name. The repository's `Release_Notes/` folder is source/release-management material only and is not included in the portable application folder or Windows ZIP; the packaged `ChangeLog.md` remains unchanged.
 
 ## Check the build
 
@@ -67,6 +67,6 @@ Check the executable's **Properties > Details** for File version and Product ver
 5. Check command-line help from the extracted folder using a Python 3 installation.
 6. Configure **Subtitle Extractions**. Test multiple tracks in MP4 and MKV, names, timing, duplicate names, cancellation, existing-file protection, disabled image subtitles, and source integrity. Confirm the packaged CLI can list/extract tracks.
 
-Run the automated tests with `& .\.venv\Scripts\python.exe -m unittest discover -s tests -v`. Media integration cases require FFmpeg and FFprobe on PATH; home-window layout tests require an available Tk display.
+After each successful build, run the full automated source test suite with `.\test-windows.ps1` (use `-Python` and `-FFmpegDirectory` if needed). The script records versioned, timestamped results under `Test_Results`; see [TESTING.md](TESTING.md) for prerequisites, optional FDK coverage and report interpretation. Run this separately from the build script. Source tests do not replace the packaged EXE checks above.
 
 The generated ZIP is a build artifact, not a release. Before publishing, test the extracted package on a Windows machine that does not have the build environment and record the tested archive's SHA-256 and source commit.

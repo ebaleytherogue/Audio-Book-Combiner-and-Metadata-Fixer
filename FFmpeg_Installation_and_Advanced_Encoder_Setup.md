@@ -161,6 +161,8 @@ On Windows, use `python` and full Windows paths instead. Native AAC and Match so
 | FFmpeg lists native AAC only | Verify you are checking the same executable configured in the app. Choose a separate FDK-enabled build only if desired. |
 | FFmpeg lists FDK but an option remains disabled | Use Check encoders. Profile support varies by build and source; HE-AAC v2 requires stereo, and FDK VBR is AAC-LC only. |
 | An executable fails with missing DLLs or libraries | Keep the complete runtime from the same build together. Avoid downloading random DLL files or placing them in system directories. |
+| Optional preservation reports AAC priming, padding or irregular packet timing | This is intentional. The review requires re-encoding rather than risk inaccurate track boundaries; you may continue using native AAC or another supported encoder. |
+| Large track selection needs temporary space | Independent decoding may stage high-resolution PCM in the system temporary directory before encoding; free sufficient temporary space and retry. |
 | Encode fails during compatibility check | Review the reported reason; select supported settings, source parameters or a different compatible build. The tool never silently switches encoders. |
 | The help guide is missing in a portable build | Re-extract the complete application ZIP, including the guide and screenshot. |
 

@@ -13,7 +13,8 @@ This file records user-facing changes to the Audiobook Combiner and Metadata Fix
 ### Preserve Compatible AAC Audio
 
 - Added an optional, off-by-default preference and `--preserve-aac` CLI flag to preserve verified compatible AAC without re-encoding. Conversion reviews explain stream-copy eligibility or the reason re-encoding is required.
-- Compatible MP4-family AAC tracks may be combined without re-encoding only when their audio configurations and timing match. Existing M4B chapter and metadata editing always stream-copy. A failed copy is not automatically retried as an encode.
+- Compatible MP4-family AAC tracks may be combined without re-encoding only when their audio configurations, complete packet timing and frame durations are verified. Tracks with encoder priming, padding, gaps or overlapping timestamps are decoded independently before a single new AAC encode; the review explains why preservation is not safe. Existing M4B chapter and metadata edits always stream-copy. A failed copy is not automatically retried as an encode.
+- Verified multi-track copies check exact cumulative sample timing, chapter boundaries and output packet continuity. Large track selections can use temporary decoded PCM staging to avoid command-line limits; this may require substantial temporary disk space.
 - Output checks include duration and AAC codec/profile where applicable, in addition to chapter verification. The combiner retains supported embedded cover artwork from the first track. Source files and existing outputs remain protected.
 
 ### Optional Encoder Setup and Documentation
@@ -21,6 +22,10 @@ This file records user-facing changes to the Audiobook Combiner and Metadata Fix
 - Preferences now labels Fraunhofer FDK AAC as optional and makes clear that an unavailable optional encoder requires no action unless the user wants that functionality. The new **How to enable additional encoders** button opens the bundled local guide; the Help menu offers the same guide.
 - Added a dedicated [FFmpeg installation and advanced encoder setup guide](FFmpeg_Installation_and_Advanced_Encoder_Setup.md) covering required executables, optional FDK acquisition and configuration on Windows, macOS and Linux, compatibility checks, troubleshooting and redistribution considerations. No specialized binaries are bundled or installed automatically.
 - Updated the user guide and platform READMEs to distinguish necessary software from optional components and clarify that native AAC-LC with Match source bitrate is the default; 96 kbps is only the initial Fixed/Maximum target. Legacy BAT behavior is unchanged.
+
+### Developer testing and verification
+
+- Added a reusable Windows test runner that discovers the current automated suite and records timestamped, version-specific reports with toolchain details and coverage status. Its companion testing guide explains prerequisites and optional encoder coverage; development tests and generated reports are not part of the portable application.
 
 ## v1.1.2 - 2026-12-30
 

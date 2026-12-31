@@ -684,13 +684,51 @@ class AudioBookApp(tk.Tk):
         def total_size():
             return "Content-dependent" if any(plan.estimated_bytes is None for plan in plans) else chapter_cli.size_label(sum(plan.estimated_bytes for plan in plans))
 
+        timing_started = False
+        timing_done = threading.Event()
+        timing_cancel = threading.Event()
+        timing_poll = None
+
+        def poll_timing():
+            nonlocal timing_poll
+            timing_poll = None
+            if timing_done.is_set():
+                refresh()
+            else:
+                timing_poll = dialog.after(100, poll_timing)
+
+        def stop_timing(event):
+            if event.widget == dialog:
+                timing_cancel.set()
+                if timing_poll is not None:
+                    dialog.after_cancel(timing_poll)
+
+        dialog.bind("<Destroy>", stop_timing, add="+")
+
+        def check_timing():
+            try:
+                chapter_cli.prepare_combined_aac_timing(ffprobe, sources, cancel=timing_cancel)
+            finally:
+                timing_done.set()
+
         def refresh(*_args):
-            nonlocal plans, selected_mode, selected_rate
+            nonlocal plans, selected_mode, selected_rate, timing_started, timing_poll
             selected_mode = next(key for key, label in chapter_cli.BITRATE_MODES.items() if label == mode_var.get())
             bitrate_box.configure(state="disabled" if all_copy or selected_mode in ("match", "vbr") else "normal")
             table.delete(*table.get_children())
             plans = []
             errors, notes = [], []
+            if (combine and advanced.preserve.get()
+                    and chapter_cli.aac_copy_eligibility(sources, combine=True, require_packet_timing=False)[0]):
+                if not timing_started:
+                    timing_started = True
+                    threading.Thread(target=check_timing, daemon=True).start()
+                    timing_poll = dialog.after(100, poll_timing)
+                if not timing_done.is_set():
+                    status.set("Checking AAC packet timing for optional preservation...")
+                    table.insert("", "end", values=(f"Combined ({len(sources)} tracks)", "-", "Checking timing", "-"))
+                    button.configure(state="disabled")
+                    return
             copy_only = all_copy or (advanced.preserve.get() and all(
                 (not combine and group[0][0].suffix.lower() == ".m4b") or chapter_cli.aac_copy_eligibility(group, combine)[0]
                 for group in groups))

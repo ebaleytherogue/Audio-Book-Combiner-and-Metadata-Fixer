@@ -41,4 +41,4 @@ Windows, macOS and Linux CLI users can now choose `--bitrate-mode match`, `--bit
 - Subtitle extraction and the legacy standalone BAT tools are unchanged.
 - The Windows About dialog now identifies the application version.
 
-No new runtime dependencies are required. See the [Windows guide](README-Windows.md) for audio encoding and conversion instructions.
+No new runtime dependencies are required. See the [Windows guide](../README-Windows.md) for audio encoding and conversion instructions.

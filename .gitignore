@@ -39,3 +39,7 @@ htmlcov/
 ._*
 Thumbs.db
 Desktop.ini
+
+# Locally generated automated test results
+/Test_Results/
+/Test_Results_*.txt

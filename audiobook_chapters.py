@@ -21,6 +21,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from functools import lru_cache
+from fractions import Fraction
 from pathlib import Path
 from typing import Sequence
 
@@ -40,6 +41,9 @@ DEFAULT_BITRATE_MODE = "match"
 AAC_PROFILES = {"aac_low": "AAC-LC", "aac_he": "HE-AAC v1", "aac_he_v2": "HE-AAC v2"}
 NATIVE_QUALITIES = (0.5, 1, 1.5, 2, 3, 4, 5)
 FDK_QUALITIES = (1, 2, 3, 4, 5)
+MAX_DECODE_INPUTS = 64
+DECODE_BATCH_INPUTS = 32
+MAX_DECODE_COMMAND_LENGTH = 24000
 
 
 def encoding_settings(args):
@@ -75,7 +79,7 @@ def audio_streams(info):
     return [stream for stream in info.get("streams", []) if stream.get("codec_type") == "audio"]
 
 
-def aac_copy_eligibility(sources, combine=False):
+def aac_copy_eligibility(sources, combine=False, *, require_packet_timing=True):
     # Restrict extra copy paths to MP4-family containers with explicit AAC
     # configuration; raw ADTS and unknown configurations need re-encoding.
     signatures = []
@@ -101,7 +105,109 @@ def aac_copy_eligibility(sources, combine=False):
                     return False, "track timing could not be verified"
     if combine and len(set(signatures)) != 1:
         return False, "tracks have different AAC configurations"
+    if combine and require_packet_timing:
+        frame_sizes = set()
+        for path, _, info in sources:
+            timing = info.get("_aac_packet_timing")
+            if not timing:
+                return False, f"{path.name}: AAC packet timing could not be verified"
+            if timing[0] is None:
+                return False, f"{path.name}: {timing[1]}"
+            frame_sizes.add(timing[1])
+        if len(frame_sizes) != 1:
+            return False, "tracks have different AAC packet durations"
     return True, "compatible original AAC; encoding settings do not apply"
+
+
+def scan_contiguous_aac_packets(ffprobe, path, expected_ticks, *, cancel=None):
+    """Confirm full-duration, contiguous, untrimmed packets without buffering a book."""
+    command = [ffprobe, "-v", "error", "-select_streams", "a:0", "-show_packets",
+               "-show_entries", "packet=pts,dts,duration:packet_side_data=side_data_type,skip_samples,discard_padding",
+               "-of", "csv=p=0", str(path)]
+    options = dict(stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                   encoding="utf-8", errors="replace")
+    if os.name == "nt":
+        options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    total = 0
+    frame_size = None
+    try:
+        with subprocess.Popen(command, **options) as process:
+            try:
+                for line in process.stdout:
+                    if cancel is not None and cancel.is_set():
+                        return None, "AAC packet timing check cancelled"
+                    if not line.strip():
+                        continue
+                    row = line.strip().split(",")
+                    # Any packet side data is deliberately conservative: edit lists,
+                    # discard padding and priming cannot be joined as ordinary audio.
+                    if len(row) != 3:
+                        return None, "AAC packets have priming, padding or other side data"
+                    try:
+                        pts, dts, length = map(int, row)
+                    except ValueError:
+                        return None, "AAC packet timestamps are missing or invalid"
+                    if pts != total or dts != total:
+                        return None, "AAC packet timestamps overlap, contain a gap or start before zero"
+                    if length <= 0 or (frame_size is not None and length != frame_size):
+                        return None, "AAC packet durations are inconsistent or trimmed"
+                    frame_size = length
+                    total += length
+                if process.wait() != 0:
+                    return None, "FFprobe could not verify AAC packet timing"
+            finally:
+                # Reject common primed tracks as soon as they are encountered.
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+    except (OSError, subprocess.SubprocessError):
+        return None, "FFprobe could not verify AAC packet timing"
+    if frame_size is None or total != expected_ticks:
+        return None, "AAC packet duration differs from the declared audio duration"
+    return total, frame_size
+
+
+def prepare_combined_aac_timing(ffprobe, sources, *, cancel=None):
+    """Populate review-local timing evidence only for otherwise compatible inputs."""
+    if not aac_copy_eligibility(sources, combine=True, require_packet_timing=False)[0]:
+        return
+    for path, _, info in sources:
+        if cancel is not None and cancel.is_set():
+            break
+        if "_aac_packet_timing" in info:
+            if info["_aac_packet_timing"][0] is None:
+                break
+            continue
+        stream = audio_streams(info)[0]
+        try:
+            rate = int(stream["sample_rate"])
+            ticks = int(stream["duration_ts"])
+            if rate <= 0 or ticks <= 0 or Fraction(stream["time_base"]) != Fraction(1, rate):
+                raise ValueError("non-sample timebase")
+        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+            info["_aac_packet_timing"] = (None, "exact AAC sample timing is unavailable")
+        else:
+            info["_aac_packet_timing"] = scan_contiguous_aac_packets(ffprobe, path, ticks, cancel=cancel)
+        if info["_aac_packet_timing"][0] is None:
+            break
+
+
+def exact_copy_concat_manifest(sources):
+    """Round cumulative sample times once, rather than accumulating rounded durations."""
+    rate = int(audio_streams(sources[0][2])[0]["sample_rate"])
+    lines = ["ffconcat version 1.0"]
+    chapters = []
+    total_ticks = 0
+    previous_us = 0
+    for path, _, info in sources:
+        chapters.append(Chapter(round(Fraction(total_ticks * 1000, rate)), path.stem))
+        total_ticks += info["_aac_packet_timing"][0]
+        end_us = round(Fraction(total_ticks * 1_000_000, rate))
+        duration_us = end_us - previous_us
+        lines += ["file " + escape_concat_path(path), f"duration {duration_us // 1_000_000}.{duration_us % 1_000_000:06d}"]
+        previous_us = end_us
+    return lines, chapters, total_ticks, round(Fraction(total_ticks * 1000, rate))
+
 
 AAC_BITRATE_PRESETS = (32, 48, 64, 80, 96, 128, 160, 192, 256, 320)
 
@@ -130,9 +236,11 @@ def run_capture(command: Sequence[str]) -> str:
     return result.stdout.strip()
 
 
-def run_ffmpeg(command: Sequence[str]) -> subprocess.CompletedProcess:
+def run_ffmpeg(command: Sequence[str], *, stdout=None) -> subprocess.CompletedProcess:
     """Run FFmpeg, optionally keeping its console hidden for desktop launches."""
     options = {"check": False}
+    if stdout is not None:
+        options["stdout"] = stdout
     if os.name == "nt" and os.environ.get("AUDIOBOOK_HIDE_FFMPEG_CONSOLE") == "1":
         options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.run(list(command), **options)
@@ -746,6 +854,7 @@ def combine_audio(args: argparse.Namespace) -> None:
         raise ChapterToolError(f"Refusing to overwrite existing output: {output}")
 
     duration_ms = 0
+    cumulative_duration = Fraction(0)
     chapters: list[Chapter] = []
     with tempfile.TemporaryDirectory(prefix="audiobook-combine-") as work_dir:
         work = Path(work_dir)
@@ -758,9 +867,15 @@ def combine_audio(args: argparse.Namespace) -> None:
             duration, info = probe_audio(ffprobe, source)
             probed.append((source, duration, info))
             chapters.append(Chapter(duration_ms, source.stem))
-            duration_ms += int(round(duration * 1000))
+            cumulative_duration += Fraction(str(duration))
+            duration_ms = round(cumulative_duration * 1000)
+        if getattr(args, "preserve_aac", False):
+            prepare_combined_aac_timing(ffprobe, probed)
         plan = plan_encoding(probed, effective_bitrate_mode(args), effective_bitrate_value(args), combine=True, **encoding_settings(args))
         audio_options = encoding_args(args, ffmpeg, plan)
+        expected_copy_ticks = None
+        if plan.copy:
+            concat_lines, chapters, expected_copy_ticks, duration_ms = exact_copy_concat_manifest(probed)
         concat_path.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
         tags = {"title": title, "artist": author, "album_artist": author, "album": title, "genre": "Audiobook", "media_type": "2"}
         if year:
@@ -783,20 +898,50 @@ def combine_audio(args: argparse.Namespace) -> None:
             return ["-map", f"{index}:{cover['index']}", "-c:v", "copy", "-disposition:v:0", "attached_pic"] if cover else ["-vn"]
         keys = ("codec_name", "sample_rate", "channels", "channel_layout", "time_base", "extradata_hash")
         signatures = [tuple(stream[0].get(key) for key in keys) for stream in streams if stream]
-        if not plan.copy and len(set(signatures)) > 1:
-            # Decode each input independently rather than concatenate mismatched
-            # compressed packets. Normalize to the first track's rate/layout.
+        if not plan.copy and (len(set(signatures)) > 1 or any(stream and stream[0].get("codec_name") == "aac" for stream in streams)):
+            # Decode each input independently so AAC priming/padding is applied
+            # per track, even when every AAC configuration matches.
             first = streams[0][0]
             rate = first.get("sample_rate")
             layout = first.get("channel_layout") or ("mono" if first.get("channels") == 1 else "stereo" if first.get("channels") == 2 else None)
             if not rate or not layout:
                 raise ChapterToolError("Cannot determine combined output sample rate/channel layout.")
-            inputs = [flag for source in files for flag in ("-i", str(source))]
-            filters = [f"[{i}:a:0]aresample={rate},aformat=channel_layouts={layout},asetpts=PTS-STARTPTS[a{i}]" for i in range(len(files))]
-            filters.append("".join(f"[a{i}]" for i in range(len(files))) + f"concat=n={len(files)}:v=0:a=1[out]")
+            def decoded_inputs(paths):
+                inputs = [flag for source in paths for flag in ("-i", str(source))]
+                filters = [f"[{i}:a:0]aresample={rate},aformat=channel_layouts={layout},asetpts=N/SR/TB[a{i}]" for i in range(len(paths))]
+                filters.append("".join(f"[a{i}]" for i in range(len(paths))) + f"concat=n={len(paths)}:v=0:a=1[out]")
+                return inputs, ";".join(filters)
+
+            inputs, filters = decoded_inputs(files)
             command = [ffmpeg, "-hide_banner", "-nostdin", "-n", *inputs, "-f", "ffmetadata", "-i", str(metadata_path), *cover_input,
-                       "-filter_complex", ";".join(filters), "-map", "[out]", "-map_metadata", str(len(files)),
+                       "-filter_complex", filters, "-map", "[out]", "-map_metadata", str(len(files)),
                        "-map_chapters", str(len(files)), *cover_options(len(files)+1), *audio_options]
+            # Avoid opening hundreds of files at once or exceeding Windows'
+            # command-line limit. For unusually large selections, decode bounded
+            # groups into one temporary float PCM stream before the final encode.
+            if len(files) > MAX_DECODE_INPUTS or len(subprocess.list2cmdline(command)) > MAX_DECODE_COMMAND_LENGTH:
+                pcm_path = work / "decoded.f32le"
+                estimated_pcm = int(float(cumulative_duration) * int(rate) * int(first["channels"]) * 4)
+                if shutil.disk_usage(work).free < estimated_pcm * 1.05:
+                    raise ChapterToolError(f"Not enough temporary space for independent track decoding (about {size_label(estimated_pcm)} required). Free space in the system temporary folder and retry.")
+                print(f"Large track selection: staging independent decoded audio in the temporary folder (about {size_label(estimated_pcm)}).")
+                with pcm_path.open("wb") as pcm:
+                    offset = 0
+                    while offset < len(files):
+                        count = min(DECODE_BATCH_INPUTS, len(files) - offset)
+                        while True:
+                            group_inputs, group_filter = decoded_inputs(files[offset:offset+count])
+                            group_command = [ffmpeg, "-hide_banner", "-nostdin", *group_inputs, "-filter_complex", group_filter,
+                                             "-map", "[out]", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
+                            if len(subprocess.list2cmdline(group_command)) <= MAX_DECODE_COMMAND_LENGTH or count == 1:
+                                break
+                            count = max(1, count // 2)
+                        if run_ffmpeg(group_command, stdout=pcm).returncode != 0:
+                            raise ChapterToolError("Independent track decoding failed; original files were left untouched.")
+                        offset += count
+                command = [ffmpeg, "-hide_banner", "-nostdin", "-n", "-f", "f32le", "-ar", str(rate), "-ac", str(first["channels"]),
+                           "-channel_layout", layout, "-i", str(pcm_path), "-f", "ffmetadata", "-i", str(metadata_path), *cover_input,
+                           "-map", "0:a:0", "-map_metadata", "1", "-map_chapters", "1", *cover_options(2), *audio_options]
         else:
             command = [ffmpeg, "-hide_banner", "-nostdin", "-n", "-f", "concat", "-safe", "0", "-i", str(concat_path),
                        "-f", "ffmetadata", "-i", str(metadata_path), *cover_input, "-map", "0:a:0", "-map_metadata", "1",
@@ -812,6 +957,10 @@ def combine_audio(args: argparse.Namespace) -> None:
         if plan.copy:
             expected_profile = {"LC": "aac_low", "HE-AAC": "aac_he", "HE-AACv2": "aac_he_v2"}.get(audio_streams(probed[0][2])[0].get("profile"))
         verify_output(ffprobe, output, chapters, duration=duration_ms / 1000, profile=expected_profile, require_aac=True)
+        if plan.copy:
+            timing = scan_contiguous_aac_packets(ffprobe, output, expected_copy_ticks)
+            if timing[0] is None or timing[1] != probed[0][2]["_aac_packet_timing"][1]:
+                raise ChapterToolError("Combined AAC stream-copy timing verification failed. Review settings and retry with preservation disabled.")
     except Exception:
         if output.exists():
             output.unlink()
