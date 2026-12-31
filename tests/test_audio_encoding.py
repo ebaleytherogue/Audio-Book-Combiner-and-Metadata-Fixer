@@ -65,6 +65,45 @@ class EncodingTests(unittest.TestCase):
             with self.assertRaises(cli.ChapterToolError):
                 cli.detect_aac_encoders("bad")
 
+    def test_vbr_and_profile_flags(self):
+        source = (Path("source.wav"), 10, {"streams": [{"codec_type": "audio", "channels": 2, "bit_rate": "64000"}]})
+        for encoder, quality, flag in [("aac", 1.5, "-q:a"), ("libfdk_aac", 4, "-vbr")]:
+            args = self.parser.parse_args(["combine", "book", "--encoder", encoder, "--bitrate-mode", "vbr", "--quality", str(quality)])
+            plan = cli.plan_encoding([source], "vbr", "96k", **cli.encoding_settings(args))
+            self.assertIsNone(plan.estimated_bytes)
+            with patch.object(cli, "detect_aac_encoders", return_value={encoder}):
+                flags = cli.encoding_args(args, "ffmpeg", plan, preflight=False)
+            self.assertIn(flag, flags)
+            self.assertNotIn("-b:a", flags)
+        for profile in cli.AAC_PROFILES:
+            args = self.parser.parse_args(["combine", "book", "--encoder", "libfdk_aac", "--profile", profile, "--bitrate", "64k"])
+            plan = cli.plan_encoding([source], "fixed", "64k", **cli.encoding_settings(args))
+            with patch.object(cli, "detect_aac_encoders", return_value={"libfdk_aac"}):
+                flags = cli.encoding_args(args, "ffmpeg", plan, preflight=False)
+            self.assertEqual(flags[flags.index("-profile:a")+1], profile)
+        for encoder, profile, mode, quality in [("aac", "aac_he", "fixed", None), ("libfdk_aac", "aac_he", "vbr", 2), ("libfdk_aac", "aac_low", "vbr", 2.5), ("aac", "aac_low", "vbr", 0)]:
+            with self.assertRaises(cli.ChapterToolError):
+                cli.validate_options(encoder, profile, mode, quality)
+        mono = (Path("mono.wav"), 10, {"streams": [{"codec_type": "audio", "channels": 1}]})
+        with self.assertRaisesRegex(cli.ChapterToolError, "stereo"):
+            cli.plan_encoding([mono], "fixed", "64k", encoder="libfdk_aac", profile="aac_he_v2")
+
+    def test_optional_aac_copy(self):
+        path = self.root / "book.m4a"
+        path.write_bytes(b"audio")
+        stream = {"codec_type": "audio", "codec_name": "aac", "profile": "LC", "sample_rate": "44100", "channels": 2,
+                  "channel_layout": "stereo", "time_base": "1/44100", "extradata_hash": "SHA256:abc", "bit_rate": "64000",
+                  "start_time": "0", "duration": "10"}
+        info = {"streams": [stream], "format": {"format_name": "mov,mp4,m4a"}}
+        source = (path, 10, info)
+        self.assertFalse(cli.plan_encoding([source], "match", "96k").copy)
+        self.assertTrue(cli.plan_encoding([source], "match", "96k", preserve_aac=True).copy)
+        self.assertTrue(cli.plan_encoding([source, source], "match", "96k", combine=True, preserve_aac=True).copy)
+        other = (path, 10, {"streams": [dict(stream, extradata_hash="SHA256:different")], "format": info["format"]})
+        plan = cli.plan_encoding([source, other], "match", "96k", combine=True, preserve_aac=True)
+        self.assertFalse(plan.copy)
+        self.assertIn("different AAC configurations", plan.note)
+
     def _fake_ffmpeg(self, command):
         Path(command[-1]).write_bytes(b"encoded output")
         return subprocess.CompletedProcess(command, 0)
@@ -109,9 +148,10 @@ class EncodingTests(unittest.TestCase):
         manifest = self.root / "jobs.json"
         manifest.write_text(json.dumps([{"audio": str(source)}]), encoding="utf-8")
         with patch.object(cli, "add_chapters") as add:
-            cli.batch_run_manifest(self.parser.parse_args(["batch-run-manifest", str(manifest), "--encoder", "libfdk_aac", "--bitrate", "80k"]))
+            cli.batch_run_manifest(self.parser.parse_args(["batch-run-manifest", str(manifest), "--encoder", "libfdk_aac", "--bitrate", "80k", "--profile", "aac_he", "--preserve-aac"]))
             job = add.call_args.args[0]
             self.assertEqual((job.encoder, job.bitrate), ("libfdk_aac", "80k"))
+            self.assertEqual((job.profile, job.preserve_aac), ("aac_he", True))
         args = self.parser.parse_args(["batch-add-chapters", str(self.root), "--mode", "interval", "--encoder", "libfdk_aac", "--bitrate", "80k", "--yes"])
         with patch.object(cli, "resolve_tool", side_effect=lambda value, label: value), patch.object(cli, "probe_audio", return_value=(120.0, {})), patch.object(cli, "detect_aac_encoders", return_value={"libfdk_aac"}), patch("builtins.input", return_value=""), patch.object(cli, "batch_run_manifest") as batch:
             cli.batch_add_chapters(args)
@@ -136,8 +176,30 @@ class EncodingPreferencesTests(unittest.TestCase):
             yield child
             yield from EncodingPreferencesTests.widgets(child)
 
+    def test_optional_encoder_help_opens_packaged_guide(self):
+        import audiobook_app
+        with patch.object(cli, "detect_aac_encoders", return_value={"aac"}), patch.object(self.app, "open_encoder_setup_guide") as open_guide:
+            dialog = self.app.show_preferences()
+            button = next(w for w in self.widgets(dialog) if isinstance(w, ttk.Button) and w.cget("text") == "How to enable additional encoders")
+            self.app.update()
+            self.assertTrue(button.winfo_ismapped())
+            self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), dialog.winfo_rooty() + dialog.winfo_height())
+            button.invoke()
+            open_guide.assert_called_once_with(dialog)
+            dialog.destroy()
+        guide = audiobook_app.APP_DIR / audiobook_app.ENCODER_SETUP_GUIDE
+        self.assertTrue(guide.is_file())
+        if audiobook_app.os.name == "nt":
+            with patch("audiobook_app.os.startfile") as opener:
+                self.app.open_encoder_setup_guide()
+                opener.assert_called_once_with(str(guide))
+        else:
+            with patch("audiobook_app.webbrowser.open", return_value=True) as opener:
+                self.app.open_encoder_setup_guide()
+                opener.assert_called_once_with(guide.as_uri())
+
     def test_preferences_detect_save_and_restore(self):
-        with patch.object(cli, "detect_aac_encoders", return_value={"aac", "libfdk_aac"}), patch("audiobook_app.save_preferences") as save:
+        with patch.object(cli, "detect_aac_encoders", return_value={"aac", "libfdk_aac"}), patch.object(cli, "available_fdk_profiles", return_value=set(cli.AAC_PROFILES)), patch("audiobook_app.save_preferences") as save:
             dialog = self.app.show_preferences()
             widgets = list(self.widgets(dialog))
             fdk = next(w for w in widgets if isinstance(w, ttk.Radiobutton) and str(w.cget("value")) == "libfdk_aac")
@@ -148,22 +210,38 @@ class EncodingPreferencesTests(unittest.TestCase):
                 time.sleep(.02)
             self.assertFalse(fdk.instate(["disabled"]))
             fdk.invoke()
-            mode, bitrate = [w for w in widgets if isinstance(w, ttk.Combobox)]
+            profile = next(w for w in widgets if isinstance(w, ttk.Combobox) and "HE-AAC v1" in w.cget("values"))
+            profile.set("HE-AAC v1")
+            mode = next(w for w in widgets if isinstance(w, ttk.Combobox) and "Match source bitrate" in w.cget("values"))
+            bitrate = next(w for w in widgets if isinstance(w, ttk.Combobox) and "96" in tuple(map(str, w.cget("values"))))
             self.assertEqual(mode.get(), "Match source bitrate")
+            self.assertNotIn("Quality-based VBR", mode.cget("values"))
+            profile.set("AAC-LC")
+            self.assertIn("Quality-based VBR", mode.cget("values"))
             self.assertTrue(bitrate.instate(["disabled"]))
             mode.set("Fixed bitrate")
             self.assertFalse(bitrate.instate(["disabled"]))
             bitrate.set("112")
+            preserve = next(w for w in widgets if isinstance(w, ttk.Checkbutton) and "Preserve compatible" in w.cget("text"))
+            preserve.invoke()
+            mode.set("Quality-based VBR")
+            quality = next(w for w in widgets if isinstance(w, ttk.Combobox) and tuple(map(str, w.cget("values"))) == ("1", "2", "3", "4", "5"))
+            quality.set("4")
+            mode.set("Fixed bitrate")
             next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "Save").invoke()
             self.assertEqual(save.call_args.args[0]["aac_encoder"], "libfdk_aac")
             self.assertEqual(save.call_args.args[0]["aac_bitrate"], "112k")
             self.assertEqual(save.call_args.args[0]["aac_bitrate_mode"], "fixed")
+            self.assertEqual(save.call_args.args[0]["aac_fdk_quality"], "4")
+            self.assertTrue(save.call_args.args[0]["preserve_aac"])
             dialog = self.app.show_preferences()
             widgets = list(self.widgets(dialog))
             next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "Restore Defaults").invoke()
             next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "Save").invoke()
             self.assertEqual((self.app.preferences["aac_encoder"], self.app.preferences["aac_bitrate"]), ("aac", "96k"))
             self.assertEqual(self.app.preferences["aac_bitrate_mode"], "match")
+            self.assertEqual(self.app.preferences["aac_fdk_quality"], "3")
+            self.assertFalse(self.app.preferences["preserve_aac"])
 
     def test_review_stream_copy_ignores_unavailable_encoder(self):
         self.app.preferences.update(aac_encoder="libfdk_aac", aac_bitrate="invalid")
@@ -188,7 +266,8 @@ class EncodingPreferencesTests(unittest.TestCase):
         def inspect_dialog():
             dialog = next(w for w in self.app.winfo_children() if isinstance(w, tk.Toplevel))
             widgets = list(self.widgets(dialog))
-            mode, bitrate = [w for w in widgets if isinstance(w, ttk.Combobox)]
+            mode = next(w for w in widgets if isinstance(w, ttk.Combobox) and "Match source bitrate" in w.cget("values"))
+            bitrate = next(w for w in widgets if isinstance(w, ttk.Combobox) and "96" in tuple(map(str, w.cget("values"))))
             tree = next(w for w in widgets if isinstance(w, ttk.Treeview))
             def row():
                 return tree.item(tree.get_children()[0], "values")
@@ -201,13 +280,18 @@ class EncodingPreferencesTests(unittest.TestCase):
             self.assertEqual(row()[2], "64 kbps")
             bitrate.set("48")
             self.assertEqual(row()[2:], ("48 kbps", "587.2 MB"))
+            mode.set("Quality-based VBR")
+            self.assertEqual(row()[2:], ("VBR quality 1", "Content-dependent"))
+            self.assertTrue(bitrate.instate(["disabled"]))
+            mode.set("Maximum bitrate")
+            self.assertEqual(row()[2:], ("48 kbps", "587.2 MB"))
             next(w for w in widgets if isinstance(w, ttk.Button) and w.cget("text") == "Continue").invoke()
         with patch.object(cli, "resolve_tool", return_value="ffprobe"), patch.object(cli, "probe_audio", return_value=(97859.556, {"streams": [{"codec_type": "audio", "bit_rate": "64000"}]})), patch.object(cli, "detect_aac_encoders", return_value={"aac"}):
             self.app.after(100, inspect_dialog)
             self.app.after(3000, lambda: [w.destroy() for w in self.app.winfo_children() if isinstance(w, tk.Toplevel)])
             summary, flags = self.app._review_encoding(["book.mp3"], self.app)
             self.assertIn("587.2 MB", summary)
-            self.assertEqual(flags, ["--encoder", "aac", "--bitrate-mode", "maximum", "--bitrate", "48k"])
+            self.assertEqual(flags, ["--encoder", "aac", "--bitrate-mode", "maximum", "--bitrate", "48k", "--profile", "aac_low"])
 
     def test_unavailable_saved_fdk_stays_selected_and_layout_fits(self):
         self.app.preferences.update(aac_encoder="libfdk_aac", aac_bitrate="128k")
@@ -233,6 +317,71 @@ class EncodingPreferencesTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg/FFprobe not on PATH")
 class EncodingIntegrationTests(unittest.TestCase):
+    def test_real_vbr_and_preserve_m4a(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.m4a"
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "3", "-c:a", "aac", str(source)], check=True)
+            mapping = root / "map.csv"
+            mapping.write_text("start,title\n00:00:00,Intro\n00:00:01,Second\n", encoding="utf-8")
+            original = source.read_bytes()
+            output = root / "copy.m4b"
+            self.assertEqual(cli.main(["add-chapters", str(source), "--chapter-map", str(mapping), "--output", str(output), "--preserve-aac", "--yes"]), 0)
+            def audio_hash(path):
+                return subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-c", "copy", "-f", "hash", "-"], text=True)
+            self.assertEqual(audio_hash(source), audio_hash(output))
+            self.assertEqual(source.read_bytes(), original)
+            vbr = root / "vbr.m4b"
+            self.assertEqual(cli.main(["add-chapters", str(source), "--chapter-map", str(mapping), "--output", str(vbr), "--bitrate-mode", "vbr", "--quality", "1.5", "--yes"]), 0)
+            self.assertEqual(len(cli.ffprobe_output("ffprobe", vbr)["chapters"]), 2)
+
+    def test_real_combined_aac_and_mixed_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / "tracks"
+            folder.mkdir()
+            for name in ("01.m4a", "02.m4a"):
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=44100", "-t", "2", "-c:a", "aac", str(folder / name)], check=True)
+            sources = [(p, *cli.probe_audio("ffprobe", p)) for p in sorted(folder.iterdir())]
+            plan = cli.plan_encoding(sources, "match", "96k", combine=True, preserve_aac=True)
+            self.assertTrue(plan.copy, plan.note)
+            output = root / "copied.m4b"
+            self.assertEqual(cli.main(["combine", str(folder), "--author", "Test", "--output", str(output), "--preserve-aac", "--yes"]), 0)
+            self.assertEqual(len(cli.ffprobe_output("ffprobe", output)["chapters"]), 2)
+            (folder / "02.m4a").unlink()
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "2", str(folder / "02.wav")], check=True)
+            mixed = root / "mixed.m4b"
+            self.assertEqual(cli.main(["combine", str(folder), "--author", "Test", "--output", str(mixed), "--preserve-aac", "--bitrate", "64k", "--yes"]), 0)
+            self.assertEqual(len(cli.ffprobe_output("ffprobe", mixed)["chapters"]), 2)
+
+    def test_combiner_preserves_first_track_cover(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tracks = root / "tracks"
+            tracks.mkdir()
+            cover = root / "cover.png"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=32x32", "-frames:v", "1", str(cover)], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=44100", "-i", str(cover), "-t", "2",
+                            "-map", "0:a", "-map", "1:v", "-c:a", "aac", "-c:v", "copy", "-disposition:v:0", "attached_pic", str(tracks / "01.m4a")], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=44100", "-t", "2", "-c:a", "aac", str(tracks / "02.m4a")], check=True)
+            destination = root / "output.m4b"
+            self.assertEqual(cli.main(["combine", str(tracks), "--author", "Test", "--output", str(destination), "--preserve-aac", "--yes"]), 0)
+            info = cli.ffprobe_output("ffprobe", destination)
+            self.assertTrue(any(st.get("disposition", {}).get("attached_pic") for st in info["streams"]))
+
+    def test_real_fdk_profiles_and_vbr(self):
+        if "libfdk_aac" not in cli.detect_aac_encoders("ffmpeg"):
+            self.skipTest("Configured FFmpeg has no FDK AAC")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "stereo.wav"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=44100", "-ac", "2", "-t", "3", str(source)], check=True)
+            mapping = root / "map.csv"
+            mapping.write_text("start,title\n00:00:00,Intro\n", encoding="utf-8")
+            for profile in cli.AAC_PROFILES:
+                self.assertEqual(cli.main(["add-chapters", str(source), "--chapter-map", str(mapping), "--output", str(root / (profile+".m4b")), "--encoder", "libfdk_aac", "--profile", profile, "--bitrate", "64k", "--yes"]), 0)
+            self.assertEqual(cli.main(["add-chapters", str(source), "--chapter-map", str(mapping), "--output", str(root / "vbr.m4b"), "--encoder", "libfdk_aac", "--bitrate-mode", "vbr", "--quality", "3", "--yes"]), 0)
+
     def test_real_native_encoding_and_copy(self):
         if "aac" not in cli.detect_aac_encoders("ffmpeg"):
             self.skipTest("Native AAC unsupported")

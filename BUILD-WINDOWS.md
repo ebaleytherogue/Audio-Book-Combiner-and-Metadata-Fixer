@@ -1,6 +1,6 @@
 # Building the Windows app
 
-This project builds a portable, one-folder Windows x64 application. The build uses PyInstaller. FFmpeg and FFprobe are not bundled; users provide them through `PATH` or the app's Preferences.
+This project builds a portable, one-folder Windows x64 application. The build uses PyInstaller. FFmpeg and FFprobe are not bundled; users provide them through `PATH` or the app's Preferences. The package includes the [FFmpeg installation and advanced encoder setup](FFmpeg_Installation_and_Advanced_Encoder_Setup.md) and its Preferences screenshot for offline help. Specialized encoder builds are optional and are never bundled.
 
 ## Requirements
 
@@ -47,10 +47,10 @@ To build using another Windows x64 Python installation, pass it explicitly:
 To also create a versioned ZIP:
 
 ```powershell
-.\build-windows.ps1 -Version v1.1.2
+.\build-windows.ps1 -Version vx.x.x
 ```
 
-The script creates `dist\Audiobook Combiner and Metadata Fixer` with the EXE, `_internal` runtime folder, CLI script, templates, BAT workflows, `AI_Disclosure.md`, and user guides. With `-Version`, it also creates `dist\Audiobook-Combiner-Windows-x64-Portable_v1.1.2.zip`. The supplied version must match `APP_VERSION` in `audiobook_app.py`; development builds also embed that version in the EXE. The build verifies the Windows File version and Product version before packaging. A repeated build replaces the PyInstaller output folder and a ZIP with the same versioned name.
+The script creates `dist\Audiobook Combiner and Metadata Fixer` with the EXE, `_internal` runtime folder, CLI script, templates, BAT workflows, `AI_Disclosure.md`, and user guides. With `-Version`, it also creates `dist\Audiobook-Combiner-Windows-x64-Portable_v1.2.0.zip`. The supplied version must match `APP_VERSION` in `audiobook_app.py`; development builds also embed that version in the EXE. The build verifies the Windows File version and Product version before packaging. A repeated build replaces the PyInstaller output folder and a ZIP with the same versioned name.
 
 ## Check the build
 

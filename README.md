@@ -9,6 +9,8 @@ This project provides tools for combining audiobook tracks, correcting M4B metad
 View planned features, upcoming releases and development progress
 on the [Project Roadmap](https://github.com/users/ebaleytherogue/projects/1/views/2).
 
+**Optional components:** FFmpeg and FFprobe are needed for media processing, but you do not need every supported encoder or external component. Only obtain additional components if you want the specific functionality they provide. Native AAC, including quality-based VBR, does not require FDK AAC. See [FFmpeg installation and advanced encoder setup](FFmpeg_Installation_and_Advanced_Encoder_Setup.md) for required files, optional acquisition and setup instructions.
+
 ## Choose a tool
 
 | What you want to do | Tool |
@@ -31,7 +33,7 @@ The portable Windows app provides four guided workflows:
 
 The app includes preferences for incoming and output folders, Subtitle Extractions, FFmpeg and FFprobe locations, audio encoding, and processing display options. The combine, chapter and subtitle workflows leave their source media unchanged. Existing output files are not overwritten.
 
-Under **File > Preferences > Audio Encoding**, choose native AAC or Fraunhofer FDK AAC (if the configured FFmpeg supports it), and set a default target bitrate from the presets or enter a custom 8–512 kbps value. Native AAC at 96 kbps remains the default. The final review shows the settings used for re-encoding; existing M4B chapter and metadata edits still stream-copy audio without changing its bitrate.
+Under **File > Preferences > Audio Encoding**, choose native AAC or Fraunhofer FDK AAC (if the configured FFmpeg supports it), and set a default target bitrate from the presets or enter a custom 8–512 kbps value. Native AAC-LC with Match source bitrate remains the default; 96 kbps is the remembered Fixed/Maximum target, not the default mode. The final review shows the settings used for re-encoding; existing M4B chapter and metadata edits still stream-copy audio without changing its bitrate.
 
 Download the portable app from [GitHub Releases](https://github.com/ebaleytherogue/Audio-Book-Combiner-and-Metadata-Fixer/releases). For installation and workflow instructions, see [README-Windows.md](README-Windows.md). To build the app from source, see [BUILD-WINDOWS.md](BUILD-WINDOWS.md).
 
@@ -138,3 +140,11 @@ Use `--all` instead of `--streams` for every compatible text track. Use `--title
 MP4, MKV, M4V, MOV, AVI, TS, M2TS, WebM and other FFmpeg-readable video containers are supported when they contain compatible text subtitles. SubRip, MOV_TEXT, ASS, SSA and WebVTT can be converted to UTF-8 SRT; styling and positioning may be lost. Image-based PGS, VobSub and DVB subtitles require OCR and are not converted by this feature. Extraction is local and leaves the source video unchanged.
 
 See [ChangeLog.md](ChangeLog.md) for user-facing release history.
+
+### AAC profiles, VBR and original-audio preservation (v1.2.0)
+
+Native AAC defaults to AAC-LC. A compatible user-supplied FDK AAC build can use AAC-LC (`--profile aac_low`), HE-AAC v1 (`aac_he`) or stereo HE-AAC v2 (`aac_he_v2`). HE-AAC v2 does not upmix mono. FDK VBR is experimental and restricted to AAC-LC. The application checks actual source/build compatibility before encoding; unsupported combinations fail rather than silently substituting settings.
+
+Match source remains the default. Fixed and Maximum retain their existing behavior; quality-based VBR uses `--bitrate-mode vbr --quality 1` for native AAC (0.1–5, default 1), or `--encoder libfdk_aac --bitrate-mode vbr --quality 3` for FDK AAC-LC (1–5, default 3). Higher quality generally uses more bits. Output size is content-dependent, not a fixed estimate. Existing explicit `--bitrate 64k` commands still choose Fixed.
+
+Enable **Preserve compatible original AAC audio without re-encoding** in Preferences or use `--preserve-aac` to opt in. If this option is not selected, the selected encoding settings will apply. The review explains copy eligibility and any required re-encoding; compatible AAC in MP4-family containers can be remuxed, and multiple tracks require verified matching AAC configuration and timing. Existing M4B chapter and metadata edits always stream-copy. A failed copy stops rather than automatically encoding; review the settings before retrying. Source files are unchanged.

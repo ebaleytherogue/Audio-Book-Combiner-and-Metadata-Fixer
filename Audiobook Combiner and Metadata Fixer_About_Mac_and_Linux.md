@@ -2,9 +2,11 @@
 
 The two `.bat` launchers depend on Windows Command Prompt and embedded PowerShell and are Windows-only. The chapter marker command-line tool, `audiobook_chapters.py`, runs on Windows, macOS, and Linux with Python 3.10+ and FFmpeg/FFprobe installed. It uses Python's standard library; no virtual environment or third-party Python packages are required. macOS and Linux compatibility has not yet been tested.
 
-See [README.md](README.md) for the cross-platform chapter tool's complete command-line guide. The examples below remain manual FFmpeg alternatives for combining files or fixing metadata.
+See [README.md](README.md) for the cross-platform chapter tool's complete command-line guide.
 
-The Python CLI supports `--encoder aac` (default) or `--encoder libfdk_aac` and `--bitrate 128k` for combining and creating chapters from source audio. The default target is 96 kbps; custom targets span 8–512 kbps. FDK AAC requires a compatible FFmpeg build; check `ffmpeg -hide_banner -encoders | grep aac`. If necessary, select that build with `--ffmpeg /path/to/ffmpeg`. Specify `--bitrate-mode maximum --bitrate 96k` to cap the requested bitrate. No alternate encoder is silently substituted. Existing M4B audio remains stream-copied during chapter and metadata edits. See [FFmpeg's FDK AAC documentation](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac) for build requirements. The manual examples below use native AAC at 128 kbps; adjust their `-c:a` and `-b:a` options if desired.
+**Optional components:** FFmpeg and FFprobe are needed for media processing, but you do not need every supported encoder or external component. Only obtain additional components if you want the specific functionality they provide. Native AAC, including quality-based VBR, does not require FDK AAC. See [FFmpeg installation and advanced encoder setup](FFmpeg_Installation_and_Advanced_Encoder_Setup.md) for required files, optional acquisition and setup instructions. The examples below remain manual FFmpeg alternatives for combining files or fixing metadata.
+
+The Python CLI supports `--encoder aac` (default) or `--encoder libfdk_aac` and `--bitrate 128k` for combining and creating chapters from source audio. Match source bitrate is the default; 96 kbps is the initial Fixed/Maximum target only, and custom targets span 8-512 kbps. FDK AAC requires a compatible FFmpeg build; check `ffmpeg -hide_banner -encoders | grep aac`. If necessary, select that build with `--ffmpeg /path/to/ffmpeg`. Specify `--bitrate-mode maximum --bitrate 96k` to cap the requested bitrate. No alternate encoder is silently substituted. Existing M4B audio remains stream-copied during chapter and metadata edits. See [FFmpeg's FDK AAC documentation](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac) for build requirements. The manual examples below use native AAC at 128 kbps; adjust their `-c:a` and `-b:a` options if desired.
 
 ## macOS · Terminal
 
@@ -119,3 +121,11 @@ ffprobe -v error -show_chapters "Combined.m4b"
 ```
 
 Check playback and chapter boundaries. These commands require manual file ordering, chapter timings, and tag entry.
+
+### AAC profiles, VBR and original-audio preservation (v1.2.0)
+
+Native AAC defaults to AAC-LC. A compatible user-supplied FDK AAC build can use AAC-LC (`--profile aac_low`), HE-AAC v1 (`aac_he`) or stereo HE-AAC v2 (`aac_he_v2`). HE-AAC v2 does not upmix mono. FDK VBR is experimental and restricted to AAC-LC. The application checks actual source/build compatibility before encoding; unsupported combinations fail rather than silently substituting settings.
+
+Match source remains the default. Fixed and Maximum retain their existing behavior; quality-based VBR uses `--bitrate-mode vbr --quality 1` for native AAC (0.1–5, default 1), or `--encoder libfdk_aac --bitrate-mode vbr --quality 3` for FDK AAC-LC (1–5, default 3). Higher quality generally uses more bits. Output size is content-dependent, not a fixed estimate. Existing explicit `--bitrate 64k` commands still choose Fixed.
+
+Enable **Preserve compatible original AAC audio without re-encoding** in Preferences or use `--preserve-aac` to opt in. If this option is not selected, the selected encoding settings will apply. The review explains copy eligibility and any required re-encoding; compatible AAC in MP4-family containers can be remuxed, and multiple tracks require verified matching AAC configuration and timing. Existing M4B chapter and metadata edits always stream-copy. A failed copy stops rather than automatically encoding; review the settings before retrying. Source files are unchanged.

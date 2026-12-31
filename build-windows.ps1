@@ -18,7 +18,7 @@ if (-not $AppVersionMatch.Success) {
 $ReleaseVersion = $AppVersionMatch.Groups[1].Value
 $VersionPattern = '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})([-.][A-Za-z0-9.-]+)?$'
 if ($ReleaseVersion -notmatch $VersionPattern) {
-    throw "APP_VERSION must look like 1.1.2 or 1.1.2-rc1."
+    throw "APP_VERSION must look like 1.2.0 or 1.2.0-rc1."
 }
 $VersionParts = @($Matches[1], $Matches[2], $Matches[3])
 foreach ($Part in $VersionParts) {
@@ -98,6 +98,10 @@ VSVersionInfo(
         "ChangeLog.md",
         "AI_Disclosure.md",
         "Audiobook_Tools_User_Guide.md",
+        "FFmpeg_Installation_and_Advanced_Encoder_Setup.md",
+        "FFmpeg_Encoder_Setup_Preferences.png",
+        "README-Mac.md",
+        "README-Linux.md",
         "Audiobook Combiner and Metadata Fixer_About_Mac_and_Linux.md",
         "audiobook_chapters.py",
         "audiobook_research.py",

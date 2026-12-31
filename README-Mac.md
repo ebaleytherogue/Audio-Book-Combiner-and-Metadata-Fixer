@@ -13,6 +13,8 @@ This guide covers the project's **command-line tools** on macOS. The portable de
 
 FFmpeg provides both the `ffmpeg` and `ffprobe` programs. You do not need to install FFprobe separately. The Homebrew FFmpeg formula includes both binaries. See [FFmpeg's download page](https://ffmpeg.org/download.html) and the [Homebrew FFmpeg formula](https://formulae.brew.sh/formula/ffmpeg.html).
 
+**Optional components:** FFmpeg and FFprobe are needed for media processing, but you do not need every supported encoder or external component. Only obtain additional components if you want the specific functionality they provide. Native AAC, including quality-based VBR, does not require FDK AAC. See [FFmpeg installation and advanced encoder setup](FFmpeg_Installation_and_Advanced_Encoder_Setup.md) for required files, optional acquisition and setup instructions.
+
 ## 1. Install Homebrew, Python, and FFmpeg
 
 If Homebrew is not installed, follow the instructions at [brew.sh](https://brew.sh/). Then open Terminal and install Python and FFmpeg:
@@ -117,7 +119,7 @@ python3 audiobook_chapters.py add-chapters "/path/to/Book.mp3" \
   --output-dir "/path/to/Output"
 ```
 
-For an M4B input, the tool stream-copies the audio without requiring the selected AAC encoder or changing the bitrate. Other supported audio inputs use the configured encoder and target bitrate (native AAC matching the source bitrate by default); use `--encoder` and `--bitrate` to change them. The source is not modified. The tool asks you to confirm before processing and verifies the resulting audio and chapter markers.
+For an M4B input, the tool stream-copies the audio without requiring the selected AAC encoder or changing the bitrate. Other supported audio inputs use the selected encoding settings by default; opt in to compatible AAC stream copy with `--preserve-aac`. The source is not modified. The tool asks you to confirm before processing and verifies the resulting audio and chapter markers.
 
 ### Make a periodic starter map
 
@@ -176,7 +178,7 @@ Then play the M4B in an audiobook player and check several chapter boundaries be
 
 - **`python3` is not found:** Install Python 3 with Homebrew and reopen Terminal. Confirm with `python3 --version`.
 - **`ffmpeg` or `ffprobe` is not found:** Install FFmpeg with `brew install ffmpeg`. Reopen Terminal and check both commands again.
-- **AAC encoder is unavailable:** Run `ffmpeg -encoders | grep aac`. The selected FFmpeg build must include an AAC encoder to combine or encode non-M4B audio. M4B inputs can be stream-copied by the chapter workflow.
+- **AAC encoder is unavailable:** Run `ffmpeg -encoders | grep aac`. The selected FFmpeg build must include an AAC encoder to combine or encode audio requiring conversion. M4B and optionally verified compatible AAC audio can be stream-copied.
 - **A path contains spaces:** Put the full path in double quotes, as shown in the examples.
 - **The command will not overwrite a file:** Choose a new output path or move the existing output first. The source file is left untouched.
 
@@ -191,3 +193,11 @@ python3 audiobook_chapters.py extract-subtitles "$HOME/Movies/Movie.mkv" --strea
 ```
 
 Use `--all` instead of `--streams` for all compatible text tracks. Optionally specify `--title "Movie (Extended)"` to override the filename stem. Output uses `Movie_Track Name.srt`; duplicate track names get suffixes and existing files are skipped. The source is unchanged. SRT, MOV_TEXT, ASS, SSA and WebVTT text tracks are supported, with some loss of styling or positioning. Image-based subtitles need OCR and are not supported. FFmpeg and FFprobe must be available, but no Internet access or third-party Python packages are needed.
+
+### AAC profiles, VBR and original-audio preservation (v1.2.0)
+
+Native AAC defaults to AAC-LC. A compatible user-supplied FDK AAC build can use AAC-LC (`--profile aac_low`), HE-AAC v1 (`aac_he`) or stereo HE-AAC v2 (`aac_he_v2`). HE-AAC v2 does not upmix mono. FDK VBR is experimental and restricted to AAC-LC. The application checks actual source/build compatibility before encoding; unsupported combinations fail rather than silently substituting settings.
+
+Match source remains the default. Fixed and Maximum retain their existing behavior; quality-based VBR uses `--bitrate-mode vbr --quality 1` for native AAC (0.1–5, default 1), or `--encoder libfdk_aac --bitrate-mode vbr --quality 3` for FDK AAC-LC (1–5, default 3). Higher quality generally uses more bits. Output size is content-dependent, not a fixed estimate. Existing explicit `--bitrate 64k` commands still choose Fixed.
+
+Enable **Preserve compatible original AAC audio without re-encoding** in Preferences or use `--preserve-aac` to opt in. If this option is not selected, the selected encoding settings will apply. The review explains copy eligibility and any required re-encoding; compatible AAC in MP4-family containers can be remuxed, and multiple tracks require verified matching AAC configuration and timing. Existing M4B chapter and metadata edits always stream-copy. A failed copy stops rather than automatically encoding; review the settings before retrying. Source files are unchanged.

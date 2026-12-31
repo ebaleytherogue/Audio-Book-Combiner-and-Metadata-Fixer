@@ -2,7 +2,9 @@
 
 ## Run the portable app
 
-Extract the complete Windows ZIP and run `Audiobook Combiner and Metadata Fixer.exe` from the extracted folder. Keep `_internal` beside the EXE. The app uses FFmpeg and FFprobe for media operations; install them and add them to `PATH`, or set their executable paths under **File > Preferences**.
+Extract the complete Windows ZIP and run `Audiobook Combiner and Metadata Fixer.exe` from the extracted folder. Keep `_internal` beside the EXE. The app uses FFmpeg and FFprobe for media operations; if you do not already have compatible programs, install them and add them to `PATH`, or set their executable paths under **File > Preferences**.
+
+**Optional components:** FFmpeg and FFprobe are needed for media processing, but you do not need every supported encoder or external component. Only obtain additional components if you want the specific functionality they provide. Native AAC, including quality-based VBR, does not require FDK AAC. See [FFmpeg installation and advanced encoder setup](FFmpeg_Installation_and_Advanced_Encoder_Setup.md) for required files, optional acquisition and setup instructions.
 
 The Media Tools home screen offers four workflows:
 
@@ -22,7 +24,7 @@ Choose **File > Preferences** to set:
 - **Output books**: the default destination for chaptered M4B files.
 - **Subtitle Extractions**: the independent destination folder for extracted SRT files. Browse to an existing writable folder; it is remembered between sessions.
 - **FFmpeg executable** and **FFprobe executable**: command names on `PATH` or full paths to the programs.
-- **Audio Encoding**: select FFmpeg Native AAC (`aac`, default) or Fraunhofer FDK AAC (`libfdk_aac`, when available). Choose a bitrate preset or enter a custom target bitrate of 8–512 kbps; the default is 96 kbps. The preview shows the encoder arguments and approximate size of a 10-hour audiobook. **Restore Defaults** resets only the encoding settings.
+- **Audio Encoding**: Native AAC-LC and Match source bitrate are the defaults. Optional Fraunhofer FDK AAC is available only with a compatible build. Choose Match source, Fixed, Maximum or Quality-based VBR. Fixed/Maximum retain 96 kbps as the initial remembered target (custom range 8-512 kbps); VBR size depends on the audio. **Restore Defaults** resets only the encoding settings.
 - **Display FFmpeg console window during processing**: show or hide FFmpeg's own output window during desktop workflows. Enabled by default; the app's progress window remains available either way.
 - **Remember window location between sessions**: independently restores the main and Preferences windows' last screen positions when they remain visible on connected displays. Preferences remembers its position on Save, Cancel, or title-bar close; an off-screen position falls back to the center of the main window's display.
 
@@ -42,15 +44,16 @@ The Internet option sends detected title, author, narrator, runtime, language, a
 
 Manual CSV maps use UTF-8 with `start,title` columns. Folder mode creates or opens a separate CSV for each book. Review the chapter list and output summary before creating the M4B.
 
-Review the chapter list and output summary before creating the M4B. M4B input is stream-copied. Other supported audio input uses the configured AAC encoder and bitrate (native AAC matching the source bitrate by default). The app verifies that the output has audio and the expected chapter titles and boundaries; test the result in your playback apps before replacing a library copy.
+Review the chapter list and output summary before creating the M4B. M4B input is stream-copied. Other supported audio uses the selected encoder, profile and rate mode unless optional compatible AAC preservation is enabled (native AAC-LC matching the source bitrate by default). The app verifies that the output has audio and the expected chapter titles and boundaries; test the result in your playback apps before replacing a library copy.
 
 **Review audio encoding** opens before the final confirmation in all audiobook-creation workflows, including batches and periodic fallback. It displays actual source audio bitrate from FFprobe, selected target bitrate, and estimated output size for each book. Override the mode or bitrate here for this operation only:
 
 - **Match source bitrate:** use the reported audio bitrate, limited to the supported 8–512 kbps range.
 - **Fixed bitrate:** request exactly the chosen AAC target, even if the source rate is lower.
 - **Maximum bitrate:** request the lower of the source rate and the chosen maximum. This caps the requested bitrate, not actual encoded size.
+- **Quality-based VBR:** use encoder-specific quality rather than a target bitrate. Output size depends on the audio.
 
-Combined books use the duration-weighted average of the tracks' first audio streams. Multiple streams in a single non-M4B input are displayed separately and encoded using their individual targets. If FFprobe cannot determine an audio rate, select Fixed bitrate; the file's overall container rate is not treated as an audio bitrate. Estimates use decimal MB and exclude container/artwork overhead; actual size may differ. Existing M4Bs being chaptered are always stream-copied, regardless of mode, with original file size used as an estimate.
+Combined books use the duration-weighted average of the tracks' first audio streams. Multiple streams in a single non-M4B input are displayed separately and encoded using their individual targets. If FFprobe cannot determine an audio rate, select Fixed bitrate or Quality-based VBR; the file's overall container rate is not treated as an audio bitrate. Estimates use decimal MB and exclude container/artwork overhead; actual size may differ. Existing M4Bs being chaptered are always stream-copied, regardless of mode, with original file size used as an estimate.
 
 The source file is not modified. Existing output files are not overwritten.
 
@@ -64,7 +67,7 @@ To check an FFmpeg installation in PowerShell:
 ffmpeg -hide_banner -encoders | Select-String 'aac'
 ```
 
-If `libfdk_aac` is missing, configure a compatible FFmpeg build using the executable field in Preferences. FFmpeg's [FDK AAC documentation](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac) describes the build requirements. The application does not install or distribute a specialized FDK-enabled FFmpeg binary. Combine, single-file chapter creation, batch chapter creation and periodic fallback show the intended audio handling before processing.
+If `libfdk_aac` is missing, no action is necessary unless you want FDK AAC. Only in that case, obtain a compatible FFmpeg build and configure its executable paths in Preferences. Click **How to enable additional encoders** to open the packaged [FFmpeg installation and advanced encoder setup](FFmpeg_Installation_and_Advanced_Encoder_Setup.md). FFmpeg's [FDK AAC documentation](https://ffmpeg.org/ffmpeg-codecs.html#libfdk_005faac) describes the build requirements. The application does not install or distribute a specialized FDK-enabled FFmpeg binary. Combine, single-file chapter creation, batch chapter creation and periodic fallback show the intended audio handling before processing.
 
 ## Extract subtitles
 
@@ -101,3 +104,11 @@ python .\audiobook_chapters.py extract-subtitles "D:\Videos\Movie.mp4" --all --o
 ```
 
 Use `--streams 2 4` instead of `--all` to select specific absolute indexes from the listing. The destination folder must exist.
+
+### AAC profiles, VBR and original-audio preservation (v1.2.0)
+
+Native AAC defaults to AAC-LC. A compatible user-supplied FDK AAC build can use AAC-LC (`--profile aac_low`), HE-AAC v1 (`aac_he`) or stereo HE-AAC v2 (`aac_he_v2`). HE-AAC v2 does not upmix mono. FDK VBR is experimental and restricted to AAC-LC. The application checks actual source/build compatibility before encoding; unsupported combinations fail rather than silently substituting settings.
+
+Match source remains the default. Fixed and Maximum retain their existing behavior; quality-based VBR uses `--bitrate-mode vbr --quality 1` for native AAC (0.1–5, default 1), or `--encoder libfdk_aac --bitrate-mode vbr --quality 3` for FDK AAC-LC (1–5, default 3). Higher quality generally uses more bits. Output size is content-dependent, not a fixed estimate. Existing explicit `--bitrate 64k` commands still choose Fixed.
+
+Enable **Preserve compatible original AAC audio without re-encoding** in Preferences or use `--preserve-aac` to opt in. If this option is not selected, the selected encoding settings will apply. The review explains copy eligibility and any required re-encoding; compatible AAC in MP4-family containers can be remuxed, and multiple tracks require verified matching AAC configuration and timing. Existing M4B chapter and metadata edits always stream-copy. A failed copy stops rather than automatically encoding; review the settings before retrying. Source files are unchanged.

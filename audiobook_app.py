@@ -27,7 +27,8 @@ APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 TEMPLATE = RESOURCE_DIR / "templates" / "Chapter_Research_Notes.template.md"
 APP_NAME = "Audiobook Combiner and Metadata Fixer"
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.2.0"
+ENCODER_SETUP_GUIDE = "FFmpeg_Installation_and_Advanced_Encoder_Setup.md"
 
 
 def preferences_path() -> Path:
@@ -128,6 +129,69 @@ def preferences_window_position(location, width: int, height: int,
     return max(left, left + (right - left - width) // 2), max(top, top + (bottom - top - height) // 2)
 
 
+class AdvancedEncodingControls:
+    def __init__(self, frame, prefs, encoder, mode, row, *, disabled=False):
+        self.encoder, self.mode, self.disabled = encoder, mode, disabled
+        self.mode_box = next(w for w in frame.winfo_children() if isinstance(w, ttk.Combobox) and str(w.cget("textvariable")) == str(mode))
+        self.fdk_profiles = set()
+        self.profile = tk.StringVar(value=chapter_cli.AAC_PROFILES.get(prefs.get("aac_profile", "aac_low"), "AAC-LC"))
+        self.native = tk.StringVar(value=str(prefs.get("aac_native_quality", 1)))
+        self.fdk = tk.StringVar(value=str(prefs.get("aac_fdk_quality", 3)))
+        self.preserve = tk.BooleanVar(value=prefs.get("preserve_aac", False))
+        ttk.Label(frame, text="AAC profile:").grid(row=row, column=0, sticky="w")
+        self.profile_box = ttk.Combobox(frame, textvariable=self.profile, values=list(chapter_cli.AAC_PROFILES.values()), width=15)
+        self.profile_box.grid(row=row, column=1, sticky="w", pady=2)
+        ttk.Label(frame, text="VBR quality (low to high):").grid(row=row+1, column=0, sticky="w")
+        self.native_box = ttk.Combobox(frame, textvariable=self.native, values=chapter_cli.NATIVE_QUALITIES, width=12)
+        self.fdk_box = ttk.Combobox(frame, textvariable=self.fdk, values=chapter_cli.FDK_QUALITIES, width=12)
+        self.native_box.grid(row=row+1, column=1, sticky="w", pady=2)
+        self.fdk_box.grid(row=row+1, column=1, sticky="w", pady=2)
+        self.check = ttk.Checkbutton(frame, text="Preserve compatible original AAC audio without re-encoding.", variable=self.preserve)
+        self.check.grid(row=row+2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Label(frame, text="When enabled, compatible AAC is preserved wherever safe; the review explains any required re-encoding. If this option is not selected, the selected encoding settings will apply. Existing M4B chapter and metadata edits always stream-copy.", wraplength=710).grid(row=row+3, column=0, columnspan=4, sticky="w")
+        for var in (encoder, mode, self.profile):
+            var.trace_add("write", self.refresh)
+        self.refresh()
+
+    def refresh(self, *_):
+        native = self.encoder.get() == "aac"
+        if native and self.profile_key() != "aac_low":
+            self.profile.set("AAC-LC")
+        self.profile_box.configure(values=["AAC-LC"] if native else [label for key, label in chapter_cli.AAC_PROFILES.items() if key in self.fdk_profiles],
+                                   state="disabled" if native or self.disabled else "readonly")
+        self.mode_box.configure(values=[label for key, label in chapter_cli.BITRATE_MODES.items()
+                                        if key != "vbr" or self.profile_key() == "aac_low"])
+
+        active = not self.disabled and self.mode.get() == chapter_cli.BITRATE_MODES["vbr"]
+        self.native_box.configure(state="readonly" if active and native else "disabled")
+        self.fdk_box.configure(state="readonly" if active and not native and self.profile_key() == "aac_low" else "disabled")
+        if native:
+            self.fdk_box.grid_remove()
+            self.native_box.grid()
+        else:
+            self.native_box.grid_remove()
+            self.fdk_box.grid()
+        self.check.configure(state="disabled" if self.disabled else "normal")
+
+    def set_profiles(self, profiles):
+        self.fdk_profiles = set(profiles)
+        self.refresh()
+
+    def profile_key(self):
+        return next((key for key, label in chapter_cli.AAC_PROFILES.items() if label == self.profile.get()), "")
+
+    def settings(self):
+        return dict(encoder=self.encoder.get(), profile=self.profile_key(),
+                    quality=(self.native if self.encoder.get() == "aac" else self.fdk).get(),
+                    preserve_aac=self.preserve.get())
+
+    def restore(self):
+        self.profile.set("AAC-LC")
+        self.native.set("1")
+        self.fdk.set("3")
+        self.preserve.set(False)
+
+
 class AudioBookApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
@@ -180,6 +244,7 @@ class AudioBookApp(tk.Tk):
 
         help_menu = tk.Menu(menu, tearoff=False)
         help_menu.add_command(label="Windows quick start", command=self.open_windows_readme)
+        help_menu.add_command(label="FFmpeg and optional encoder setup", command=self.open_encoder_setup_guide)
         help_menu.add_command(label="AI Disclosure", command=self.open_ai_disclosure)
         help_menu.add_command(label="Command-line help", command=self.show_cli_help)
         help_menu.add_command(label="About", command=lambda: messagebox.showinfo(APP_NAME, f"Version {APP_VERSION}\nAudiobook and subtitle tools with a cross-platform command-line workflow."))
@@ -270,8 +335,8 @@ class AudioBookApp(tk.Tk):
             saved_kbps = str(saved_bitrate)
         bitrate_var = tk.StringVar(value=saved_kbps)
         ttk.Radiobutton(encoding, text="FFmpeg Native AAC (default)", value="aac", variable=encoder_var).grid(row=0, column=0, sticky="w")
-        fdk_radio = ttk.Radiobutton(encoding, text="Fraunhofer FDK AAC (requires compatible FFmpeg)", value="libfdk_aac", variable=encoder_var, state="disabled")
-        fdk_radio.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        fdk_radio = ttk.Radiobutton(encoding, text="Fraunhofer FDK AAC (optional; requires compatible FFmpeg)", value="libfdk_aac", variable=encoder_var, state="disabled")
+        fdk_radio.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
         status = tk.StringVar(value="Checking configured FFmpeg for AAC encoders...")
         ttk.Label(encoding, textvariable=status, wraplength=610).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 6))
         mode_var = tk.StringVar(value=chapter_cli.BITRATE_MODES.get(self.preferences.get("aac_bitrate_mode"), chapter_cli.BITRATE_MODES[chapter_cli.DEFAULT_BITRATE_MODE]))
@@ -280,12 +345,17 @@ class AudioBookApp(tk.Tk):
         ttk.Label(encoding, text="Fixed / maximum bitrate (kbps):").grid(row=4, column=0, sticky="w", pady=4)
         bitrate_box = ttk.Combobox(encoding, textvariable=bitrate_var, values=chapter_cli.AAC_BITRATE_PRESETS, width=12)
         bitrate_box.grid(row=4, column=1, sticky="w", pady=4)
+        advanced = AdvancedEncodingControls(encoding, self.preferences, encoder_var, mode_var, 6)
         estimate = tk.StringVar()
         ttk.Label(encoding, textvariable=estimate, wraplength=710).grid(row=5, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
         def update_encoding_estimate(*_args) -> None:
             match = mode_var.get() == chapter_cli.BITRATE_MODES["match"]
-            bitrate_box.configure(state="disabled" if match else "normal")
+            vbr = mode_var.get() == chapter_cli.BITRATE_MODES["vbr"]
+            bitrate_box.configure(state="disabled" if match or vbr else "normal")
+            if vbr:
+                estimate.set("Quality-based VBR: output size depends on the audio. FDK VBR is experimental and AAC-LC only.")
+                return
             if match:
                 estimate.set("Match source is the default. Review actual source/target rates and estimated size before conversion.")
                 return
@@ -304,8 +374,11 @@ class AudioBookApp(tk.Tk):
             encoder_var.set(chapter_cli.DEFAULT_AAC_ENCODER)
             mode_var.set(chapter_cli.BITRATE_MODES[chapter_cli.DEFAULT_BITRATE_MODE])
             bitrate_var.set(chapter_cli.bitrate_kbps(chapter_cli.DEFAULT_AAC_BITRATE))
+            advanced.restore()
 
         ttk.Button(encoding, text="Restore Defaults", command=restore_encoding_defaults).grid(row=4, column=2, sticky="e", padx=(8, 0))
+        ttk.Button(encoding, text="How to enable additional encoders",
+                   command=lambda: self.open_encoder_setup_guide(dialog)).grid(row=1, column=2, sticky="e", padx=(8, 0), pady=(4, 0))
         encoding.columnconfigure(1, weight=1)
         encoder_results = queue.Queue()
         probe_generation = 0
@@ -324,9 +397,10 @@ class AudioBookApp(tk.Tk):
             def worker() -> None:
                 try:
                     available = chapter_cli.detect_aac_encoders(executable)
-                    encoder_results.put((generation, available, None))
+                    profiles = chapter_cli.available_fdk_profiles(executable) if "libfdk_aac" in available else set()
+                    encoder_results.put((generation, available, profiles, None))
                 except chapter_cli.ChapterToolError as exc:
-                    encoder_results.put((generation, set(), str(exc)))
+                    encoder_results.put((generation, set(), set(), str(exc)))
 
             threading.Thread(target=worker, daemon=True).start()
 
@@ -334,17 +408,23 @@ class AudioBookApp(tk.Tk):
             nonlocal poll_job
             while True:
                 try:
-                    generation, available, error = encoder_results.get_nowait()
+                    generation, available, profiles, error = encoder_results.get_nowait()
                 except queue.Empty:
                     break
                 if generation != probe_generation:
                     continue
-                fdk_radio.configure(state="normal" if "libfdk_aac" in available else "disabled")
+                advanced.set_profiles(profiles)
+                fdk_radio.configure(state="normal" if profiles else "disabled")
                 if error:
                     status.set("AAC encoders could not be checked. Verify the FFmpeg executable path.")
                 else:
                     native = "available" if "aac" in available else "unavailable"
-                    fdk = "available" if "libfdk_aac" in available else "unavailable — configure an FFmpeg build with FDK AAC support"
+                    if profiles:
+                        fdk = "available (optional)"
+                    elif "libfdk_aac" in available:
+                        fdk = "unavailable - no supported profiles detected (optional)"
+                    else:
+                        fdk = "unavailable (optional; no action needed unless you want FDK AAC)"
                     status.set(f"Native AAC: {native}. FDK AAC: {fdk}.")
             poll_job = dialog.after(100, poll_encoder_probe)
 
@@ -412,13 +492,17 @@ class AudioBookApp(tk.Tk):
                 try:
                     bitrate = chapter_cli.normalize_aac_bitrate(bitrate_var.get().strip() + "k")
                 except chapter_cli.ChapterToolError:
-                    if mode != "match":
+                    if mode not in ("match", "vbr"):
                         raise
                     bitrate = chapter_cli.DEFAULT_AAC_BITRATE
+                settings = advanced.settings()
+                chapter_cli.validate_options(encoder, settings["profile"], mode, settings["quality"])
                 if encoder not in chapter_cli.AAC_ENCODERS:
                     raise chapter_cli.ChapterToolError("Select an AAC encoder.")
                 if encoder == "libfdk_aac":
                     chapter_cli.validate_aac_encoding(values["FFmpeg executable"].get().strip() or "ffmpeg", encoder, bitrate)
+                    if settings["profile"] not in advanced.fdk_profiles:
+                        raise chapter_cli.ChapterToolError("Selected FDK AAC profile is not available in the configured FFmpeg build.")
             except chapter_cli.ChapterToolError as exc:
                 messagebox.showerror("Audio Encoding", str(exc), parent=dialog)
                 return
@@ -439,6 +523,10 @@ class AudioBookApp(tk.Tk):
                 "aac_encoder": encoder,
                 "aac_bitrate": bitrate,
                 "aac_bitrate_mode": mode,
+                "aac_profile": advanced.profile_key(),
+                "aac_native_quality": advanced.native.get(),
+                "aac_fdk_quality": advanced.fdk.get(),
+                "preserve_aac": advanced.preserve.get(),
                 "remember_window_location": remember_location.get(),
                 "show_ffmpeg_console": show_ffmpeg_console.get(),
             })
@@ -475,7 +563,9 @@ class AudioBookApp(tk.Tk):
         encoder, bitrate, mode = self._encoding_settings()
         try:
             label = chapter_cli.BITRATE_MODES[mode]
-            if mode != "match":
+            if mode == "vbr":
+                label += f" (quality {self.preferences.get('aac_native_quality', 1) if encoder == 'aac' else self.preferences.get('aac_fdk_quality', 3)})"
+            elif mode != "match":
                 label += f" ({chapter_cli.bitrate_kbps(bitrate)} kbps)"
             return f"{chapter_cli.AAC_ENCODERS[encoder]} — {label}; adjustable at conversion review"
         except (chapter_cli.ChapterToolError, KeyError):
@@ -517,11 +607,26 @@ class AudioBookApp(tk.Tk):
         ttk.Label(fields, text="Fixed / maximum (kbps):").grid(row=0, column=2, sticky="w", padx=(18, 8))
         bitrate_box = ttk.Combobox(fields, textvariable=bitrate_var, values=chapter_cli.AAC_BITRATE_PRESETS, width=10)
         bitrate_box.grid(row=0, column=3, sticky="w")
-        ttk.Label(fields, text="Stream copy — bitrate controls do not apply" if all_copy else f"Encoder: {chapter_cli.AAC_ENCODERS.get(encoder, encoder)} (change in File > Preferences)").grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        encoder_var = tk.StringVar(value=encoder)
+        available = list(chapter_cli.AAC_ENCODERS)
+        if not all_copy:
+            try:
+                available = sorted(chapter_cli.detect_aac_encoders(self.preferences.get("ffmpeg", "ffmpeg")))
+            except chapter_cli.ChapterToolError:
+                available = []
+        ttk.Label(fields, text="Encoder:").grid(row=1, column=0, sticky="w")
+        encoder_box = ttk.Combobox(fields, textvariable=encoder_var, values=available, state="disabled" if all_copy else "readonly", width=18)
+        encoder_box.grid(row=1, column=1, sticky="w")
+        advanced = AdvancedEncodingControls(fields, self.preferences, encoder_var, mode_var, 2, disabled=all_copy)
+        if "libfdk_aac" in available and not all_copy:
+            try:
+                advanced.set_profiles(chapter_cli.available_fdk_profiles(self.preferences.get("ffmpeg", "ffmpeg")))
+            except chapter_cli.ChapterToolError:
+                pass
         table_frame = ttk.Frame(frame)
         table_frame.pack(fill="both", expand=True)
         table = ttk.Treeview(table_frame, columns=("book", "source", "target", "size"), show="headings", height=min(10, max(2, len(groups))))
-        for col, label, width in (("book", "Source / combined book", 250), ("source", "Source audio bitrate", 155), ("target", "Target audio bitrate", 180), ("size", "Estimated output", 130)):
+        for col, label, width in (("book", "Source / combined book", 250), ("source", "Source audio bitrate", 155), ("target", "Audio handling / target", 180), ("size", "Estimated output", 130)):
             table.heading(col, text=label)
             table.column(col, width=width, minwidth=70)
         scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=table.yview)
@@ -530,7 +635,7 @@ class AudioBookApp(tk.Tk):
         scrollbar.pack(side="right", fill="y")
         status = tk.StringVar()
         ttk.Label(frame, textvariable=status, wraplength=740, justify="left").pack(anchor="w", pady=(8, 4))
-        ttk.Label(frame, text="Estimates are audio payload size (decimal MB), before container/cover overhead; actual AAC rates vary. Maximum limits the requested AAC target, not the final file size. M4B copies use original file size as the estimate.", wraplength=740).pack(anchor="w")
+        ttk.Label(frame, text="Estimates are audio payload size (decimal MB), before container/cover overhead; actual AAC rates vary. Maximum limits the requested AAC target, not the final file size. Stream copies use original file size as the estimate; VBR size is content-dependent.", wraplength=740).pack(anchor="w")
         footer = ttk.Frame(frame)
         footer.pack(fill="x", pady=(12, 0))
         ttk.Button(footer, text="Cancel", command=dialog.destroy).pack(side="left")
@@ -542,49 +647,72 @@ class AudioBookApp(tk.Tk):
         def proceed():
             nonlocal result
             try:
-                if not all_copy:
+                if any(not plan.copy for plan in plans):
+                    import argparse
+                    args = argparse.Namespace(bitrate_mode=selected_mode, bitrate=selected_rate, **advanced.settings())
+                    if args.encoder == "libfdk_aac" and args.profile not in advanced.fdk_profiles:
+                        raise chapter_cli.ChapterToolError("Selected FDK AAC profile is unavailable in the configured FFmpeg build.")
                     first_encode = next(plan for plan in plans if not plan.copy)
-                    chapter_cli.validate_aac_encoding(self.preferences.get("ffmpeg", "ffmpeg"), encoder, str(first_encode.target_rates[0]))
+                    chapter_cli.encoding_args(args, self.preferences.get("ffmpeg", "ffmpeg"), first_encode, preflight=False)
             except chapter_cli.ChapterToolError as exc:
                 messagebox.showerror("Audio Encoding", str(exc), parent=dialog)
                 return
-            summary = "Stream copy; no re-encoding" if all_copy else f"{chapter_cli.AAC_ENCODERS[encoder]} — {chapter_cli.BITRATE_MODES[selected_mode]}" + (f" ({chapter_cli.bitrate_kbps(selected_rate)} kbps)" if selected_mode != "match" else "")
-            summary += f"; estimated output {chapter_cli.size_label(sum(plan.estimated_bytes for plan in plans))}"
-            if not all_copy and any(plan.copy for plan in plans):
-                summary += "; M4B inputs stream-copied"
+            settings = advanced.settings()
+            encoder = settings["encoder"]
+            copied = all(plan.copy for plan in plans)
+            summary = "Stream copy; no re-encoding" if copied else f"{chapter_cli.AAC_ENCODERS[encoder]} / {chapter_cli.AAC_PROFILES[settings['profile']]} - {chapter_cli.BITRATE_MODES[selected_mode]}"
+            if not copied and selected_mode == "vbr":
+                summary += f" (quality {settings['quality']})"
+            elif not copied and selected_mode != "match":
+                summary += f" ({chapter_cli.bitrate_kbps(selected_rate)} kbps)"
+            summary += "; estimated output " + total_size()
+            if not copied and any(plan.copy for plan in plans):
+                summary += "; compatible inputs stream-copied"
             if len(plans) == 1:
-                summary += f"; {plans[0].source_label} → {plans[0].target_label}"
-            flags = [] if all_copy else ["--encoder", encoder, "--bitrate-mode", selected_mode, "--bitrate", selected_rate]
+                summary += f"; {plans[0].source_label} to {plans[0].target_label}"
+            flags = [] if all_copy else ["--encoder", encoder, "--bitrate-mode", selected_mode, "--bitrate", selected_rate, "--profile", settings["profile"]]
+            if not all_copy and selected_mode == "vbr":
+                flags += ["--quality", settings["quality"]]
+            if not all_copy and settings["preserve_aac"]:
+                flags += ["--preserve-aac"]
             result = summary, flags
             dialog.destroy()
 
         button = ttk.Button(footer, text="Continue", command=proceed)
         button.pack(side="right")
 
+        def total_size():
+            return "Content-dependent" if any(plan.estimated_bytes is None for plan in plans) else chapter_cli.size_label(sum(plan.estimated_bytes for plan in plans))
+
         def refresh(*_args):
             nonlocal plans, selected_mode, selected_rate
             selected_mode = next(key for key, label in chapter_cli.BITRATE_MODES.items() if label == mode_var.get())
-            bitrate_box.configure(state="disabled" if all_copy or selected_mode == "match" else "normal")
+            bitrate_box.configure(state="disabled" if all_copy or selected_mode in ("match", "vbr") else "normal")
             table.delete(*table.get_children())
             plans = []
             errors, notes = [], []
+            copy_only = all_copy or (advanced.preserve.get() and all(
+                (not combine and group[0][0].suffix.lower() == ".m4b") or chapter_cli.aac_copy_eligibility(group, combine)[0]
+                for group in groups))
             for group in groups:
                 name = f"Combined ({len(group)} tracks)" if combine else group[0][0].name
                 try:
-                    selected_rate = chapter_cli.DEFAULT_AAC_BITRATE if selected_mode == "match" or all_copy else chapter_cli.normalize_aac_bitrate(bitrate_var.get().strip() + "k")
-                    plan = chapter_cli.plan_encoding(group, selected_mode, selected_rate, combine=combine)
+                    selected_rate = chapter_cli.DEFAULT_AAC_BITRATE if selected_mode in ("match", "vbr") or copy_only else chapter_cli.normalize_aac_bitrate(bitrate_var.get().strip() + "k")
+                    plan = chapter_cli.plan_encoding(group, selected_mode, selected_rate, combine=combine, **advanced.settings())
                     plans.append(plan)
-                    table.insert("", "end", values=(name, plan.source_label, plan.target_label, chapter_cli.size_label(plan.estimated_bytes)))
+                    table.insert("", "end", values=(name, plan.source_label, plan.target_label, plan.size_description))
                     if plan.note:
-                        notes.append(plan.note)
+                        notes.append(f"{name}: {plan.note}")
                 except chapter_cli.ChapterToolError as exc:
                     errors.append(str(exc))
                     table.insert("", "end", values=(name, " / ".join(chapter_cli.rate_label(rate) for rate in chapter_cli.source_audio_rates(group[0][2])), "Unavailable", "—"))
             button.configure(state="disabled" if errors else "normal")
-            status.set("; ".join(dict.fromkeys(errors)) if errors else f"Estimated total: {chapter_cli.size_label(sum(plan.estimated_bytes for plan in plans))}" + (" • " + "; ".join(dict.fromkeys(notes)) if notes else ""))
+            status.set("; ".join(dict.fromkeys(errors)) if errors else f"Estimated total: {total_size()}" + (" • " + "; ".join(dict.fromkeys(notes)) if notes else ""))
 
         mode_var.trace_add("write", refresh)
         bitrate_var.trace_add("write", refresh)
+        for var in (encoder_var, advanced.profile, advanced.native, advanced.fdk, advanced.preserve):
+            var.trace_add("write", refresh)
         refresh()
         dialog.update_idletasks()
         dialog.minsize(780, dialog.winfo_reqheight())
@@ -2488,6 +2616,27 @@ class AudioBookApp(tk.Tk):
         selected = filedialog.asksaveasfilename(initialdir=existing_folder(self.preferences.get("output_dir")), initialfile=filename, defaultextension=".m4b", filetypes=[("M4B audiobook", "*.m4b")])
         if selected:
             variable.set(selected)
+
+    def open_encoder_setup_guide(self, parent=None) -> None:
+        """Open the packaged guide locally; no network or codec installation is needed."""
+        parent = parent if parent is not None else self
+        path = APP_DIR / ENCODER_SETUP_GUIDE
+        if not path.is_file():
+            messagebox.showerror("Encoder setup guide",
+                                 f"{ENCODER_SETUP_GUIDE} is missing. Re-extract the complete application package.",
+                                 parent=parent)
+            return
+        try:
+            if os.name == "nt":
+                try:
+                    os.startfile(str(path))
+                except OSError:
+                    # A plain-text viewer works even without a Markdown association.
+                    subprocess.Popen(["notepad.exe", str(path)])
+            elif not webbrowser.open(path.as_uri()):
+                raise OSError("No document viewer is available.")
+        except OSError as exc:
+            messagebox.showerror("Encoder setup guide", f"Could not open {path}: {exc}", parent=parent)
 
     def open_windows_readme(self) -> None:
         path = APP_DIR / "README-Windows.md"

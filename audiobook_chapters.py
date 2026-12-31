@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Sequence
 
@@ -34,8 +35,74 @@ TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "Chapter_Researc
 AAC_ENCODERS = {"aac": "FFmpeg Native AAC", "libfdk_aac": "Fraunhofer FDK AAC"}
 DEFAULT_AAC_ENCODER = "aac"
 DEFAULT_AAC_BITRATE = "96k"  # remembered fixed/maximum value
-BITRATE_MODES = {"match": "Match source bitrate", "fixed": "Fixed bitrate", "maximum": "Maximum bitrate"}
+BITRATE_MODES = {"match": "Match source bitrate", "fixed": "Fixed bitrate", "maximum": "Maximum bitrate", "vbr": "Quality-based VBR"}
 DEFAULT_BITRATE_MODE = "match"
+AAC_PROFILES = {"aac_low": "AAC-LC", "aac_he": "HE-AAC v1", "aac_he_v2": "HE-AAC v2"}
+NATIVE_QUALITIES = (0.5, 1, 1.5, 2, 3, 4, 5)
+FDK_QUALITIES = (1, 2, 3, 4, 5)
+
+
+def encoding_settings(args):
+    return dict(encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER),
+                profile=getattr(args, "profile", "aac_low"),
+                quality=getattr(args, "quality", None),
+                preserve_aac=getattr(args, "preserve_aac", False))
+
+
+def validate_options(encoder, profile, mode, quality=None):
+    if encoder not in AAC_ENCODERS or profile not in AAC_PROFILES:
+        raise ChapterToolError("Select a supported AAC encoder and profile.")
+    if profile != "aac_low" and encoder != "libfdk_aac":
+        raise ChapterToolError("HE-AAC profiles require Fraunhofer FDK AAC.")
+    if mode not in BITRATE_MODES:
+        raise ChapterToolError("Choose a valid bitrate mode.")
+    if mode == "vbr":
+        if profile != "aac_low":
+            raise ChapterToolError("Quality-based VBR is supported only with AAC-LC.")
+        try:
+            q = float(quality if quality is not None else (3 if encoder == "libfdk_aac" else 1))
+        except (TypeError, ValueError):
+            raise ChapterToolError("Enter a valid VBR quality.")
+        if encoder == "libfdk_aac" and q not in FDK_QUALITIES:
+            raise ChapterToolError("FDK VBR quality must be an integer from 1 to 5.")
+        if encoder == "aac" and not 0.1 <= q <= 5:
+            raise ChapterToolError("Native AAC VBR quality must be between 0.1 and 5.")
+        return q
+    return None
+
+
+def audio_streams(info):
+    return [stream for stream in info.get("streams", []) if stream.get("codec_type") == "audio"]
+
+
+def aac_copy_eligibility(sources, combine=False):
+    # Restrict extra copy paths to MP4-family containers with explicit AAC
+    # configuration; raw ADTS and unknown configurations need re-encoding.
+    signatures = []
+    for path, duration, info in sources:
+        streams = audio_streams(info)
+        if not streams or (combine and len(streams) != 1):
+            return False, "audio stream configuration is ambiguous"
+        if "mov" not in info.get("format", {}).get("format_name", "").split(","):
+            return False, "source is not a verified MP4-family container"
+        for st in streams:
+            if st.get("codec_name") != "aac" or st.get("profile") not in ("LC", "HE-AAC", "HE-AACv2"):
+                return False, "source is not compatible AAC"
+            keys = ("profile", "sample_rate", "channels", "channel_layout", "time_base", "extradata_hash")
+            sig = tuple(st.get(k) for k in keys)
+            if not all(sig):
+                return False, "AAC configuration could not be verified"
+            signatures.append(sig)
+            if combine:
+                try:
+                    if abs(float(st.get("start_time", "nan"))) > 0.001 or not math.isfinite(float(st.get("start_time", "nan"))) or abs(float(st["duration"]) - duration) > 0.025:
+                        return False, "track timing differs from container timing"
+                except (KeyError, ValueError, TypeError):
+                    return False, "track timing could not be verified"
+    if combine and len(set(signatures)) != 1:
+        return False, "tracks have different AAC configurations"
+    return True, "compatible original AAC; encoding settings do not apply"
+
 AAC_BITRATE_PRESETS = (32, 48, 64, 80, 96, 128, 160, 192, 256, 320)
 
 
@@ -113,6 +180,35 @@ def detect_aac_encoders(ffmpeg: str) -> set[str]:
     return set(names).intersection(AAC_ENCODERS)
 
 
+@lru_cache(maxsize=16)
+def _available_fdk_profiles(executable, modified_ns, size):
+    """Test a representative stereo input to discover actual FDK profile support."""
+    supported = set()
+    options = dict(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6)
+    if os.name == "nt":
+        options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for profile in AAC_PROFILES:
+        command = [executable, "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi",
+                   "-i", "anullsrc=r=44100:cl=stereo", "-t", "0.2", "-c:a", "libfdk_aac",
+                   "-profile:a", profile, "-b:a", "64k", "-f", "null", "-"]
+        try:
+            result = subprocess.run(command, **options)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode == 0:
+            supported.add(profile)
+    return frozenset(supported)
+
+
+def available_fdk_profiles(ffmpeg):
+    executable = resolve_tool(ffmpeg, "FFmpeg")
+    try:
+        stat = Path(executable).stat()
+    except OSError as exc:
+        raise ChapterToolError(f"Cannot inspect configured FFmpeg: {exc}") from exc
+    return _available_fdk_profiles(executable, stat.st_mtime_ns, stat.st_size)
+
+
 def validate_aac_encoding(ffmpeg: str, encoder: str, bitrate: str) -> str:
     if encoder not in AAC_ENCODERS:
         raise ChapterToolError(f"Unsupported AAC encoder: {encoder}")
@@ -168,9 +264,12 @@ def size_label(size: float) -> str:
 class EncodingPlan:
     source_rates: tuple[int | None, ...]
     target_rates: tuple[int, ...]
-    estimated_bytes: float
+    estimated_bytes: float | None
     copy: bool = False
     note: str = ""
+    quality: float | None = None
+    sources: tuple = ()
+    combine: bool = False
 
     @property
     def source_label(self) -> str:
@@ -178,30 +277,53 @@ class EncodingPlan:
 
     @property
     def target_label(self) -> str:
-        return "Unchanged (stream copy)" if self.copy else " / ".join(rate_label(rate) for rate in self.target_rates)
+        return "Unchanged (stream copy)" if self.copy else (f"VBR quality {self.quality:g}" if self.quality is not None else " / ".join(rate_label(rate) for rate in self.target_rates))
+
+    @property
+    def size_description(self) -> str:
+        return "Content-dependent" if self.estimated_bytes is None else size_label(self.estimated_bytes)
 
     def description(self) -> str:
-        return f"Source: {self.source_label}; target: {self.target_label}; estimated output: {size_label(self.estimated_bytes)}" + (f" ({self.note})" if self.note else "")
+        return f"Source: {self.source_label}; target: {self.target_label}; estimated output: {self.size_description}" + (f" ({self.note})" if self.note else "")
 
 
-def plan_encoding(sources: Sequence[tuple[Path, float, dict]], mode: str, bitrate: str, *, combine: bool = False) -> EncodingPlan:
+def plan_encoding(sources: Sequence[tuple[Path, float, dict]], mode: str, bitrate: str, *, combine: bool = False, encoder=DEFAULT_AAC_ENCODER, profile="aac_low", quality=None, preserve_aac=False) -> EncodingPlan:
     if not sources:
         raise ChapterToolError("No audio sources selected.")
     duration = sum(d for _, d, _ in sources)
     if not combine and sources[0][0].suffix.lower() == ".m4b":
         path, _, info = sources[0]
         return EncodingPlan(tuple(source_audio_rates(info)), (), path.stat().st_size, True, "container and chapter size may change")
-    if mode not in BITRATE_MODES:
-        raise ChapterToolError("Choose a valid bitrate mode.")
-    limit = bitrate_bits(bitrate) if mode != "match" else None
+    copy_note = ""
+    if preserve_aac:
+        eligible, reason = aac_copy_eligibility(sources, combine)
+        if eligible:
+            if combine:
+                rates = [(source_audio_rates(info)[0], d) for _, d, info in sources]
+                source_rates = (round(sum(rate * d for rate, d in rates) / duration) if all(rate is not None for rate, _ in rates) else None,)
+            else:
+                source_rates = tuple(source_audio_rates(sources[0][2]))
+            return EncodingPlan(source_rates, (),
+                                sum(path.stat().st_size for path, _, _ in sources), True, reason,
+                                sources=tuple(sources), combine=combine)
+        copy_note = "Re-encoding required: " + reason
+    quality = validate_options(encoder, profile, mode, quality)
+    limit = bitrate_bits(bitrate) if mode in ("fixed", "maximum") else None
     if combine:
         # The combiner maps only the first audio stream; weight each track by duration.
         rates = [(source_audio_rates(info)[0], d) for _, d, info in sources]
         source_rates = (round(sum(rate * d for rate, d in rates) / duration) if all(rate is not None for rate, _ in rates) else None,)
     else:
         source_rates = tuple(source_audio_rates(sources[0][2]))
+    for _, _, info in (sources[:1] if combine else sources):
+        streams = audio_streams(info)
+        for stream in (streams[:1] if combine else streams):
+            if profile == "aac_he_v2" and stream.get("channels") != 2:
+                raise ChapterToolError("HE-AAC v2 requires stereo source audio; mono will not be upmixed.")
+    if quality is not None:
+        return EncodingPlan(source_rates, (), None, note=copy_note, quality=quality, sources=tuple(sources), combine=combine)
     targets = []
-    notes = []
+    notes = [copy_note] if copy_note else []
     for source_rate in source_rates:
         if mode == "fixed":
             target = limit
@@ -218,29 +340,71 @@ def plan_encoding(sources: Sequence[tuple[Path, float, dict]], mode: str, bitrat
         targets.append(target)
     if combine and len(sources) > 1:
         notes.append("duration-weighted source average")
-    return EncodingPlan(source_rates, tuple(targets), duration * sum(targets) / 8, note="; ".join(dict.fromkeys(notes)))
+    return EncodingPlan(source_rates, tuple(targets), duration * sum(targets) / 8, note="; ".join(dict.fromkeys(notes)), sources=tuple(sources), combine=combine)
 
 
-def encoding_args(args: argparse.Namespace, ffmpeg: str, plan: EncodingPlan) -> list[str]:
-    encoder = getattr(args, "encoder", DEFAULT_AAC_ENCODER)
-    first = validate_aac_encoding(ffmpeg, encoder, str(plan.target_rates[0]))
-    print(f"Audio handling: {AAC_ENCODERS[encoder]}; {plan.description()}")
-    if len(plan.target_rates) == 1:
-        return ["-c:a", encoder, "-b:a", first]
-    return ["-c:a", encoder, *[flag for i, rate in enumerate(plan.target_rates) for flag in (f"-b:a:{i}", normalize_aac_bitrate(str(rate)))]]
+def encoding_args(args: argparse.Namespace, ffmpeg: str, plan: EncodingPlan, *, preflight=True) -> list[str]:
+    if plan.copy:
+        print(f"Audio handling: stream copy; {plan.description()}")
+        return ["-c:a", "copy"]
+    settings = encoding_settings(args)
+    encoder, profile = settings["encoder"], settings["profile"]
+    mode = effective_bitrate_mode(args)
+    quality = validate_options(encoder, profile, mode, settings["quality"])
+    validate_aac_encoding(ffmpeg, encoder, str(plan.target_rates[0]) if plan.target_rates else DEFAULT_AAC_BITRATE)
+    flags = ["-c:a", encoder, "-profile:a", profile]
+    # Keep output characteristics explicit so an unsupported sample rate or
+    # channel count cannot be silently converted by the encoder.
+    streams = audio_streams(plan.sources[0][2]) if plan.sources else []
+    if plan.combine:
+        streams = streams[:1]
+    for index, stream in enumerate(streams):
+        suffix = f":{index}" if len(streams) > 1 else ""
+        if stream.get("sample_rate"):
+            flags += [f"-ar:a{suffix}", str(stream["sample_rate"])]
+        if stream.get("channels"):
+            flags += [f"-ac:a{suffix}", str(stream["channels"])]
+    if quality is not None:
+        flags += ["-vbr" if encoder == "libfdk_aac" else "-q:a", f"{quality:g}"]
+    elif len(plan.target_rates) == 1:
+        flags += ["-b:a", normalize_aac_bitrate(str(plan.target_rates[0]))]
+    else:
+        flags += [flag for i, rate in enumerate(plan.target_rates) for flag in (f"-b:a:{i}", normalize_aac_bitrate(str(rate)))]
+    if preflight:
+        preflight_encoding(ffmpeg, plan, flags)
+    print(f"Audio handling: {AAC_ENCODERS[encoder]} / {AAC_PROFILES[profile]}; {plan.description()}")
+    return flags
+
+
+def preflight_encoding(ffmpeg, plan, flags):
+    """Bounded representative encode to validate actual build and source parameters."""
+    if not plan.sources or not audio_streams(plan.sources[0][2]):
+        return
+    source = plan.sources[0][0]
+    with tempfile.TemporaryDirectory(prefix="aac-check-") as directory:
+        target = Path(directory) / "check.m4a"
+        command = [ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin", "-i", str(source),
+                   "-map", "0:a:0" if plan.combine else "0:a", "-t", "0.3", *flags, str(target)]
+        options = dict(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+        if os.name == "nt":
+            options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            result = subprocess.run(command, **options)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ChapterToolError(f"AAC compatibility check failed: {exc}") from exc
+        if result.returncode or "clamping to max" in result.stderr.lower():
+            raise ChapterToolError("AAC settings are incompatible with this source or FFmpeg build. "
+                                   "Choose a supported profile, bitrate or quality. " + result.stderr.strip())
 
 
 def review_batch_encoding(args: argparse.Namespace, ffmpeg: str, items: list[dict]) -> None:
     ffprobe = resolve_tool(args.ffprobe, "FFprobe")
-    encoder = getattr(args, "encoder", DEFAULT_AAC_ENCODER)
-    validated = False
     for item in items:
         path = Path(item["audio"])
         duration, info = probe_audio(ffprobe, path)
-        plan = plan_encoding([(path, duration, info)], effective_bitrate_mode(args), effective_bitrate_value(args))
-        if not plan.copy and not validated:
-            validate_aac_encoding(ffmpeg, encoder, str(plan.target_rates[0]))
-            validated = True
+        plan = plan_encoding([(path, duration, info)], effective_bitrate_mode(args), effective_bitrate_value(args), **encoding_settings(args))
+        if not plan.copy:
+            encoding_args(args, ffmpeg, plan, preflight=False)
         print(f"Audio handling: {path.name}: {plan.description()}")
 
 
@@ -272,7 +436,7 @@ def probe_audio(ffprobe: str, audio_path: Path) -> tuple[float, dict]:
         raise ChapterToolError(f"Unsupported file extension '{audio_path.suffix}'. Supported: {allowed}")
 
     raw = run_capture([
-        ffprobe, "-v", "error", "-show_format", "-show_streams", "-show_chapters", "-of", "json", str(audio_path)
+        ffprobe, "-v", "error", "-show_format", "-show_streams", "-show_data_hash", "sha256", "-show_chapters", "-of", "json", str(audio_path)
     ])
     try:
         info = json.loads(raw)
@@ -480,10 +644,25 @@ def ffprobe_output(ffprobe: str, path: Path) -> dict:
         raise ChapterToolError("FFprobe returned invalid verification data for the output file.") from exc
 
 
-def verify_output(ffprobe: str, output: Path, expected: list[Chapter]) -> None:
+def verify_output(ffprobe: str, output: Path, expected: list[Chapter], *, duration=None, profile=None, require_aac=False) -> None:
     info = ffprobe_output(ffprobe, output)
     if not any(stream.get("codec_type") == "audio" for stream in info.get("streams", [])):
         raise ChapterToolError("Output verification failed: no audio stream was found.")
+    if require_aac:
+        for stream in audio_streams(info):
+            if stream.get("codec_name") != "aac":
+                raise ChapterToolError("Output verification failed: expected AAC audio.")
+            reported = stream.get("profile")
+            expected_profile = {"aac_low": "LC", "aac_he": "HE-AAC", "aac_he_v2": "HE-AACv2"}.get(profile)
+            if expected_profile and reported and reported != expected_profile:
+                raise ChapterToolError(f"Output verification failed: expected {expected_profile}, found {reported}.")
+    if duration is not None:
+        try:
+            actual_duration = float(info["format"]["duration"])
+        except (KeyError, TypeError, ValueError):
+            raise ChapterToolError("Output verification failed: missing duration.")
+        if not math.isfinite(actual_duration) or abs(actual_duration - duration) > max(0.25, min(2, duration * 0.001)):
+            raise ChapterToolError(f"Output verification failed: expected about {duration:.3f}s, found {actual_duration:.3f}s.")
     actual = info.get("chapters", [])
     if len(actual) != len(expected):
         raise ChapterToolError(f"Output verification failed: expected {len(expected)} chapters, found {len(actual)}.")
@@ -580,7 +759,7 @@ def combine_audio(args: argparse.Namespace) -> None:
             probed.append((source, duration, info))
             chapters.append(Chapter(duration_ms, source.stem))
             duration_ms += int(round(duration * 1000))
-        plan = plan_encoding(probed, effective_bitrate_mode(args), effective_bitrate_value(args), combine=True)
+        plan = plan_encoding(probed, effective_bitrate_mode(args), effective_bitrate_value(args), combine=True, **encoding_settings(args))
         audio_options = encoding_args(args, ffmpeg, plan)
         concat_path.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
         tags = {"title": title, "artist": author, "album_artist": author, "album": title, "genre": "Audiobook", "media_type": "2"}
@@ -595,20 +774,44 @@ def combine_audio(args: argparse.Namespace) -> None:
             print("Cancelled; no output was created.")
             return
         output.parent.mkdir(parents=True, exist_ok=True)
-        command = [
-            ffmpeg, "-hide_banner", "-nostdin", "-n", "-f", "concat", "-safe", "0", "-i", str(concat_path),
-            "-f", "ffmetadata", "-i", str(metadata_path), "-map", "0:a:0", "-map_metadata", "1",
-            "-map_chapters", "1", "-vn", *audio_options,
-            "-movie_timescale", "1000",
-            "-brand", "isom", "-movflags", "+faststart", str(output)
-        ]
+        streams = [audio_streams(info) for _, _, info in probed]
+        cover = next((st for st in probed[0][2].get("streams", [])
+                      if st.get("codec_type") == "video" and st.get("disposition", {}).get("attached_pic")
+                      and st.get("codec_name") in ("mjpeg", "png")), None)
+        cover_input = ["-i", str(files[0])] if cover else []
+        def cover_options(index):
+            return ["-map", f"{index}:{cover['index']}", "-c:v", "copy", "-disposition:v:0", "attached_pic"] if cover else ["-vn"]
+        keys = ("codec_name", "sample_rate", "channels", "channel_layout", "time_base", "extradata_hash")
+        signatures = [tuple(stream[0].get(key) for key in keys) for stream in streams if stream]
+        if not plan.copy and len(set(signatures)) > 1:
+            # Decode each input independently rather than concatenate mismatched
+            # compressed packets. Normalize to the first track's rate/layout.
+            first = streams[0][0]
+            rate = first.get("sample_rate")
+            layout = first.get("channel_layout") or ("mono" if first.get("channels") == 1 else "stereo" if first.get("channels") == 2 else None)
+            if not rate or not layout:
+                raise ChapterToolError("Cannot determine combined output sample rate/channel layout.")
+            inputs = [flag for source in files for flag in ("-i", str(source))]
+            filters = [f"[{i}:a:0]aresample={rate},aformat=channel_layouts={layout},asetpts=PTS-STARTPTS[a{i}]" for i in range(len(files))]
+            filters.append("".join(f"[a{i}]" for i in range(len(files))) + f"concat=n={len(files)}:v=0:a=1[out]")
+            command = [ffmpeg, "-hide_banner", "-nostdin", "-n", *inputs, "-f", "ffmetadata", "-i", str(metadata_path), *cover_input,
+                       "-filter_complex", ";".join(filters), "-map", "[out]", "-map_metadata", str(len(files)),
+                       "-map_chapters", str(len(files)), *cover_options(len(files)+1), *audio_options]
+        else:
+            command = [ffmpeg, "-hide_banner", "-nostdin", "-n", "-f", "concat", "-safe", "0", "-i", str(concat_path),
+                       "-f", "ffmetadata", "-i", str(metadata_path), *cover_input, "-map", "0:a:0", "-map_metadata", "1",
+                       "-map_chapters", "1", *cover_options(2), *audio_options]
+        command += ["-movie_timescale", "1000", "-brand", "isom", "-movflags", "+faststart", str(output)]
         result = run_ffmpeg(command)
         if result.returncode != 0 or not output.is_file():
             if output.exists():
                 output.unlink()
-            raise ChapterToolError(f"FFmpeg failed with exit code {result.returncode}; the source files were left untouched.")
+            raise ChapterToolError(f"FFmpeg failed with exit code {result.returncode}; the source files were left untouched." + (" Stream copy failed; review settings and retry with preservation disabled." if plan.copy else ""))
     try:
-        verify_output(ffprobe, output, chapters)
+        expected_profile = encoding_settings(args)["profile"]
+        if plan.copy:
+            expected_profile = {"LC": "aac_low", "HE-AAC": "aac_he", "HE-AACv2": "aac_he_v2"}.get(audio_streams(probed[0][2])[0].get("profile"))
+        verify_output(ffprobe, output, chapters, duration=duration_ms / 1000, profile=expected_profile, require_aac=True)
     except Exception:
         if output.exists():
             output.unlink()
@@ -690,7 +893,7 @@ def add_chapters(args: argparse.Namespace) -> None:
     duration, source_info = probe_audio(ffprobe, audio)
     chapter_map = resolve_book_path(args.chapter_map, args.incoming_dir)
     chapters = read_chapter_map(chapter_map, duration)
-    plan = plan_encoding([(audio, duration, source_info)], effective_bitrate_mode(args), effective_bitrate_value(args))
+    plan = plan_encoding([(audio, duration, source_info)], effective_bitrate_mode(args), effective_bitrate_value(args), **encoding_settings(args))
     audio_options = [] if plan.copy else encoding_args(args, ffmpeg, plan)
 
     if args.output:
@@ -721,7 +924,7 @@ def add_chapters(args: argparse.Namespace) -> None:
             "-f", "ffmetadata", "-i", str(metadata_path),
             "-map", "0:a?", "-map", "0:v?", "-map_metadata", "0", "-map_chapters", "1"
         ]
-        if audio.suffix.lower() == ".m4b":
+        if plan.copy:
             command.extend(["-c", "copy"])
             print(f"Audio handling: stream copy (no re-encoding); {plan.description()}")
         else:
@@ -755,10 +958,10 @@ def add_chapters(args: argparse.Namespace) -> None:
         if result.returncode != 0 or not output.is_file():
             if output.exists():
                 output.unlink()
-            raise ChapterToolError(f"FFmpeg failed with exit code {result.returncode}; the source file was left untouched.")
+            raise ChapterToolError(f"FFmpeg failed with exit code {result.returncode}; the source file was left untouched." + (" Stream copy failed; review settings and retry with preservation disabled." if plan.copy else ""))
 
     try:
-        verify_output(ffprobe, output, chapters)
+        verify_output(ffprobe, output, chapters, duration=duration, profile=None if plan.copy else encoding_settings(args)["profile"], require_aac=not plan.copy or audio.suffix.lower() != ".m4b")
     except Exception:
         if output.exists():
             output.unlink()
@@ -814,7 +1017,7 @@ def batch_run_manifest(args: argparse.Namespace) -> None:
             incoming_dir=None,
             output_dir=None,
             bitrate=args.bitrate, bitrate_mode=getattr(args, "bitrate_mode", None),
-            encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER),
+            **encoding_settings(args),
             ffmpeg=args.ffmpeg,
             ffprobe=args.ffprobe,
             yes=True,
@@ -918,7 +1121,7 @@ def run_periodic_fallback(
     manifest = Path(tempfile.gettempdir()) / f"audiobook-periodic-fallback-{os.getpid()}-{time.time_ns()}.json"
     try:
         manifest.write_text(json.dumps(prepared, indent=2), encoding="utf-8")
-        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, bitrate_mode=getattr(args, "bitrate_mode", None), encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER), ffmpeg=ffmpeg, ffprobe=ffprobe)
+        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, bitrate_mode=getattr(args, "bitrate_mode", None), **encoding_settings(args), ffmpeg=ffmpeg, ffprobe=ffprobe)
         batch_run_manifest(worker_args)
     except ChapterToolError as exc:
         print(f"Periodic fallback batch ended with errors: {exc}", file=sys.stderr)
@@ -1048,7 +1251,7 @@ def batch_add_chapters(args: argparse.Namespace) -> None:
     manifest = Path(tempfile.gettempdir()) / f"audiobook-batch-{os.getpid()}-{time.time_ns()}.json"
     try:
         manifest.write_text(json.dumps(prepared, indent=2), encoding="utf-8")
-        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, bitrate_mode=getattr(args, "bitrate_mode", None), encoder=getattr(args, "encoder", DEFAULT_AAC_ENCODER), ffmpeg=ffmpeg, ffprobe=ffprobe)
+        worker_args = argparse.Namespace(manifest=str(manifest), bitrate=args.bitrate, bitrate_mode=getattr(args, "bitrate_mode", None), **encoding_settings(args), ffmpeg=ffmpeg, ffprobe=ffprobe)
         try:
             batch_run_manifest(worker_args)
         except ChapterToolError as exc:
@@ -1188,6 +1391,10 @@ def build_parser() -> argparse.ArgumentParser:
     fixer.add_argument("--ffprobe", default="ffprobe", help="FFprobe executable or path")
     fixer.add_argument("--yes", action="store_true", help="Skip the final FIX confirmation")
     fixer.set_defaults(func=fix_metadata)
+    for command in (batch, manifest, add, combine):
+        command.add_argument("--profile", choices=AAC_PROFILES, default="aac_low", help="AAC profile (default AAC-LC)")
+        command.add_argument("--quality", type=float, help="VBR quality: native 0.1-5 (default 1), FDK 1-5 (default 3)")
+        command.add_argument("--preserve-aac", action="store_true", help="Prefer compatible AAC stream copy instead of encoding")
     return parser
 
 
